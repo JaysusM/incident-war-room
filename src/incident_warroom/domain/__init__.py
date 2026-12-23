@@ -1,6 +1,12 @@
-"""Core domain models and server-side access policy contracts."""
+"""Core domain models, server-side access policy, and HITL approval gate."""
 
+from incident_warroom.domain.approval_service import (
+    ActionExecutor,
+    ApprovalGateService,
+    DecisionCallback,
+)
 from incident_warroom.domain.models import (
+    VALID_APPROVAL_TRANSITIONS,
     ActionRisk,
     ApprovalStatus,
     AuditEntry,
@@ -10,19 +16,46 @@ from incident_warroom.domain.models import (
     McpServerHealth,
     ProposedAction,
     RcaBrief,
+    build_idempotency_key,
+    is_valid_transition,
 )
-from incident_warroom.domain.policy import AccessPolicy, PolicyDecision
+from incident_warroom.domain.policy import (
+    DEFAULT_READ_ONLY_TOOLS,
+    FORBIDDEN_WRITE_SERVERS,
+    AccessPolicy,
+    ActionNotFoundError,
+    DomainPolicyError,
+    InvalidStateTransitionError,
+    PolicyDecision,
+    UnauthorizedApproverError,
+    UnsafeQueryError,
+    validate_readonly_sql,
+)
 
 __all__ = [
+    "DEFAULT_READ_ONLY_TOOLS",
+    "FORBIDDEN_WRITE_SERVERS",
+    "VALID_APPROVAL_TRANSITIONS",
     "AccessPolicy",
+    "ActionExecutor",
+    "ActionNotFoundError",
     "ActionRisk",
+    "ApprovalGateService",
     "ApprovalStatus",
     "AuditEntry",
     "Citation",
+    "DecisionCallback",
+    "DomainPolicyError",
     "IncidentEvent",
     "IncidentSource",
+    "InvalidStateTransitionError",
     "McpServerHealth",
     "PolicyDecision",
     "ProposedAction",
     "RcaBrief",
+    "UnauthorizedApproverError",
+    "UnsafeQueryError",
+    "build_idempotency_key",
+    "is_valid_transition",
+    "validate_readonly_sql",
 ]

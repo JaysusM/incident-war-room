@@ -1,0 +1,258 @@
+"""Unit tests for `ApprovalGateService` coordinating policy, store, and executor."""
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from incident_warroom.adapters.base import ApprovalCallback, ApprovalHandler
+from incident_warroom.domain.approval_service import ApprovalGateService
+from incident_warroom.domain.models import (
+    ActionRisk,
+    ApprovalStatus,
+    ProposedAction,
+    build_idempotency_key,
+)
+from incident_warroom.domain.policy import (
+    AccessPolicy,
+    InvalidStateTransitionError,
+    UnauthorizedApproverError,
+)
+from incident_warroom.storage.store import SqliteApprovalStore
+
+
+def _make_action(
+    *,
+    action_id: str = "act-100",
+    incident_id: str = "inc-100",
+    risk: ActionRisk = ActionRisk.WRITE,
+    status: ApprovalStatus = ApprovalStatus.PENDING,
+) -> ProposedAction:
+    return ProposedAction(
+        action_id=action_id,
+        incident_id=incident_id,
+        tool_name="create_revert_pr",
+        target_server="github",
+        risk=risk,
+        description="Open revert PR for commit abc1234",
+        arguments={"sha": "abc1234"},
+        idempotency_key=build_idempotency_key(
+            incident_id=incident_id,
+            target_server="github",
+            tool_name="create_revert_pr",
+            arguments={"sha": "abc1234"},
+        ),
+        status=status,
+    )
+
+
+async def test_propose_action_forces_server_risk_and_pending_status(tmp_path: Path) -> None:
+    """`propose_action` overrides spoofed READ risk or pre-approved status."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        return {"ok": True, "action_id": action.action_id}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+    )
+
+    spoofed = _make_action(risk=ActionRisk.READ, status=ApprovalStatus.APPROVED)
+    persisted = await service.propose_action(spoofed)
+
+    assert persisted.risk is ActionRisk.WRITE
+    assert persisted.status is ApprovalStatus.PENDING
+
+
+async def test_unauthorized_approve_is_denied_and_audited(tmp_path: Path) -> None:
+    """Unauthorized actor cannot approve, leaves action PENDING, and writes `approval_denied`."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+    executed_actions: list[str] = []
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        executed_actions.append(action.action_id)
+        return {"pr_number": 42}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+    )
+    action = await service.propose_action(_make_action())
+
+    with pytest.raises(UnauthorizedApproverError):
+        await service.approve(action.action_id, actor="discord:mallory")
+
+    assert executed_actions == []
+    reloaded = await store.get_action(action.action_id)
+    assert reloaded is not None and reloaded.status is ApprovalStatus.PENDING
+
+    audit = await store.list_audit_entries(action.incident_id)
+    assert [entry.event_type for entry in audit] == ["action_enqueued", "approval_denied"]
+    assert audit[-1].actor == "discord:mallory"
+
+
+async def test_authorized_approve_executes_and_records_full_audit_trail(tmp_path: Path) -> None:
+    """Authorized approval transitions PENDING -> APPROVED -> EXECUTED with full audit log."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+    seen_statuses: list[ApprovalStatus] = []
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        seen_statuses.append(action.status)
+        return {"pr_url": "https://github.com/org/repo/pull/99"}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+    )
+    action = await service.propose_action(_make_action())
+
+    result = await service.approve(action.action_id, actor="discord:alice")
+
+    assert result.status is ApprovalStatus.EXECUTED
+    assert seen_statuses == [ApprovalStatus.APPROVED]
+
+    audit = await store.list_audit_entries(action.incident_id)
+    assert [entry.event_type for entry in audit] == [
+        "action_enqueued",
+        "action_approved",
+        "action_executed",
+    ]
+    assert audit[-1].detail["result"] == {"pr_url": "https://github.com/org/repo/pull/99"}
+
+
+async def test_executor_failure_transitions_to_failed_status(tmp_path: Path) -> None:
+    """When the executor raises, the action transitions APPROVED -> FAILED and logs error detail."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+
+    async def failing_executor(action: ProposedAction) -> dict[str, Any]:
+        _ = action
+        raise RuntimeError("GitHub MCP returned HTTP 500")
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=failing_executor,
+    )
+    action = await service.propose_action(_make_action())
+
+    result = await service.approve(action.action_id, actor="discord:alice")
+
+    assert result.status is ApprovalStatus.FAILED
+    audit = await store.list_audit_entries(action.incident_id)
+    assert [entry.event_type for entry in audit] == [
+        "action_enqueued",
+        "action_approved",
+        "action_failed",
+    ]
+    assert audit[-1].detail["error_type"] == "RuntimeError"
+    assert "HTTP 500" in str(audit[-1].detail["error"])
+
+
+async def test_authorized_dismiss_never_invokes_executor(tmp_path: Path) -> None:
+    """Dismissal transitions PENDING -> DISMISSED and skips execution."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+    called = False
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        nonlocal called
+        _ = action
+        called = True
+        return {}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["telegram:bob"]),
+        store=store,
+        executor=executor,
+    )
+    action = await service.propose_action(_make_action())
+
+    with pytest.raises(UnauthorizedApproverError):
+        await service.dismiss(action.action_id, actor="telegram:intruder")
+
+    dismissed = await service.dismiss(action.action_id, actor="telegram:bob")
+    assert dismissed.status is ApprovalStatus.DISMISSED
+    assert called is False
+
+    audit = await store.list_audit_entries(action.incident_id)
+    assert [entry.event_type for entry in audit] == [
+        "action_enqueued",
+        "dismissal_denied",
+        "action_dismissed",
+    ]
+
+
+async def test_concurrent_authorized_approvals_execute_only_once(tmp_path: Path) -> None:
+    """Racing authorized approvers trigger the executor exactly once."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+    execution_count = 0
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        nonlocal execution_count
+        await asyncio.sleep(0.01)
+        execution_count += 1
+        return {"executed": action.action_id}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice", "discord:bob"]),
+        store=store,
+        executor=executor,
+    )
+    action = await service.propose_action(_make_action())
+
+    outcomes = await asyncio.gather(
+        service.approve(action.action_id, actor="discord:alice"),
+        service.approve(action.action_id, actor="discord:bob"),
+        service.approve(action.action_id, actor="discord:alice"),
+        return_exceptions=True,
+    )
+
+    executed = [o for o in outcomes if isinstance(o, ProposedAction)]
+    conflicts = [o for o in outcomes if isinstance(o, InvalidStateTransitionError)]
+
+    assert len(executed) == 1
+    assert executed[0].status is ApprovalStatus.EXECUTED
+    assert len(conflicts) == 2
+    assert execution_count == 1
+
+
+async def test_handle_callback_conforms_to_approval_handler_protocol(tmp_path: Path) -> None:
+    """`handle_callback` satisfies `adapters.base.ApprovalHandler` and preserves metadata."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        return {"ok": True, "tool": action.tool_name}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+    )
+    handler: ApprovalHandler = service.handle_callback
+    action = await service.propose_action(_make_action())
+
+    callback = ApprovalCallback(
+        action_id=action.action_id,
+        actor="discord:alice",
+        decision="approve",
+        platform="discord",
+        callback_id="cb-99",
+    )
+    result = await handler(callback)
+    assert result.status is ApprovalStatus.EXECUTED
+
+    audit = await store.list_audit_entries(action.incident_id)
+    approved_entry = next(e for e in audit if e.event_type == "action_approved")
+    assert approved_entry.detail["platform"] == "discord"
+    assert approved_entry.detail["callback_id"] == "cb-99"

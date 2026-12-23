@@ -1,4 +1,4 @@
-"""MCP client manager orchestrating parallel GitHub, Sentry, and Linear calls."""
+"""MCP client manager orchestrating parallel VCS, optional log, and optional DB calls."""
 
 from enum import StrEnum
 from typing import Any, Protocol
@@ -9,11 +9,14 @@ from incident_warroom.domain.models import IncidentEvent, McpServerHealth, Propo
 
 
 class McpServerName(StrEnum):
-    """Supported external MCP server identifiers."""
+    """Supported external MCP server identifiers (VCS, optional logs/trackers, optional DB)."""
 
     GITHUB = "github"
+    GITLAB = "gitlab"
+    SERVER_LOGS = "server_logs"
     SENTRY = "sentry"
     LINEAR = "linear"
+    DATABASE = "database"
 
 
 class McpProvider(Protocol):
@@ -34,7 +37,7 @@ class McpProvider(Protocol):
 
 
 class AggregatedContext(BaseModel):
-    """Combined read-only context gathered concurrently from all registered MCP servers."""
+    """Combined read-only context gathered concurrently from all configured MCP servers."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -42,21 +45,22 @@ class AggregatedContext(BaseModel):
     evidence: dict[str, dict[str, Any]] = Field(default_factory=dict)
     server_health: dict[str, McpServerHealth] = Field(default_factory=dict)
     degraded_servers: list[str] = Field(default_factory=list)
+    skipped_servers: list[str] = Field(default_factory=list)
     latencies_ms: dict[str, float] = Field(default_factory=dict)
 
 
 class McpRegistry:
-    """Manages GitHub, Sentry, and Linear MCP providers with concurrent fan-out.
+    """Manages VCS (GitHub/GitLab), optional logs (Server Logs/Sentry/Linear), and optional DB MCPs.
 
-    Full fan-out orchestration, per-server resilience policies, and write dispatch
-    will be implemented in Phase 2.
+    Full fan-out orchestration, per-server resilience policies, optional provider
+    skipping, and HITL-approved PR/MR write dispatch will be implemented in Phase 2.
     """
 
     def __init__(self, providers: dict[McpServerName, McpProvider] | None = None) -> None:
         self._providers: dict[McpServerName, McpProvider] = dict(providers or {})
 
     async def gather_incident_context(self, event: IncidentEvent) -> AggregatedContext:
-        """Query all registered MCP servers concurrently with graceful degradation."""
+        """Query all configured MCP servers concurrently with graceful degradation."""
         raise NotImplementedError("Implemented in Phase 2")
 
     async def execute_approved_action(self, action: ProposedAction) -> dict[str, Any]:

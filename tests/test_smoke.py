@@ -3,7 +3,13 @@
 from httpx import ASGITransport, AsyncClient
 
 import incident_warroom
-from incident_warroom.adapters import ChatAdapter, DiscordAdapter, MemoryAdapter, TelegramAdapter
+from incident_warroom.adapters import (
+    ChatAdapter,
+    DiscordAdapter,
+    MemoryAdapter,
+    TelegramAdapter,
+    WebhookAdapter,
+)
 from incident_warroom.api.app import create_app
 from incident_warroom.config import RuntimeMode, Settings
 
@@ -15,9 +21,15 @@ def test_package_import_and_protocol_conformance() -> None:
     adapters: list[ChatAdapter] = [
         DiscordAdapter(bot_token="stub", channel_id=1),
         TelegramAdapter(bot_token="stub", chat_id=1),
+        WebhookAdapter(outbound_url="https://example.invalid/hook"),
         MemoryAdapter(),
     ]
-    assert [adapter.platform for adapter in adapters] == ["discord", "telegram", "memory"]
+    assert [adapter.platform for adapter in adapters] == [
+        "discord",
+        "telegram",
+        "webhook",
+        "memory",
+    ]
 
 
 async def test_health_endpoint_returns_ok() -> None:

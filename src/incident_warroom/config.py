@@ -18,8 +18,9 @@ class RuntimeMode(StrEnum):
 class Settings(BaseSettings):
     """Typed runtime configuration for `incident-warroom`.
 
-    Live credentials are optional in `offline` mode so the entire test and eval
-    suite can execute without network access or external secrets.
+    Live credentials and optional MCP servers (server logs, Sentry, Linear,
+    read-only database) are optional so the entire system runs and tests
+    deterministically offline with zero external secrets.
     """
 
     model_config = SettingsConfigDict(
@@ -52,15 +53,21 @@ class Settings(BaseSettings):
     # Webhook signature secrets
     github_webhook_secret: SecretStr | None = None
     sentry_webhook_secret: SecretStr | None = None
+    chat_webhook_secret: SecretStr | None = None
 
-    # External MCP credentials & endpoints
+    # External MCP credentials & endpoints (optional providers skipped when unset)
     github_token: SecretStr | None = None
     github_mcp_url: str | None = None
+    gitlab_token: SecretStr | None = None
+    gitlab_mcp_url: str | None = None
+    server_logs_mcp_url: str | None = None
     sentry_auth_token: SecretStr | None = None
     sentry_org: str | None = None
     sentry_mcp_url: str | None = None
     linear_api_key: SecretStr | None = None
     linear_mcp_url: str | None = None
+    database_mcp_url: str | None = None
+    database_readonly_enforced: bool = True
 
     # MCP resilience defaults
     mcp_timeout_seconds: float = 5.0
@@ -73,6 +80,7 @@ class Settings(BaseSettings):
     discord_channel_id: int | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: int | None = None
+    webhook_adapter_outbound_url: str | None = None
 
     @property
     def approver_allowlist(self) -> frozenset[str]:

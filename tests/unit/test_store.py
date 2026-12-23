@@ -1,0 +1,207 @@
+"""Unit tests for `SqliteApprovalStore` idempotency, CAS transitions, and immutable audit log."""
+
+import asyncio
+import sqlite3
+from pathlib import Path
+
+import aiosqlite
+import pytest
+
+from incident_warroom.domain.models import (
+    ActionRisk,
+    ApprovalStatus,
+    AuditEntry,
+    ProposedAction,
+    build_idempotency_key,
+)
+from incident_warroom.domain.policy import ActionNotFoundError, InvalidStateTransitionError
+from incident_warroom.storage.store import SqliteApprovalStore
+
+
+def _make_action(
+    *,
+    action_id: str = "act-1",
+    incident_id: str = "inc-1",
+    sha: str = "deadbeef",
+) -> ProposedAction:
+    return ProposedAction(
+        action_id=action_id,
+        incident_id=incident_id,
+        tool_name="create_revert_pr",
+        target_server="github",
+        risk=ActionRisk.WRITE,
+        description="Revert offending commit",
+        arguments={"sha": sha},
+        idempotency_key=build_idempotency_key(
+            incident_id=incident_id,
+            target_server="github",
+            tool_name="create_revert_pr",
+            arguments={"sha": sha},
+        ),
+    )
+
+
+async def test_initialize_is_idempotent_and_enables_wal(tmp_path: Path) -> None:
+    """Repeated `initialize()` calls across restarts preserve state and WAL mode."""
+    db_file = tmp_path / "nested" / "warroom.db"
+    store_a = SqliteApprovalStore(db_file)
+    await store_a.initialize()
+    await store_a.initialize()
+
+    action = _make_action()
+    await store_a.enqueue_action(action)
+
+    store_b = SqliteApprovalStore(db_file)
+    await store_b.initialize()
+    loaded = await store_b.get_action(action.action_id)
+    assert loaded == action
+
+    async with aiosqlite.connect(db_file) as conn:
+        cursor = await conn.execute("PRAGMA journal_mode")
+        row = await cursor.fetchone()
+    assert row is not None
+    assert str(row[0]).lower() == "wal"
+
+
+async def test_enqueue_action_deduplicates_by_idempotency_key(tmp_path: Path) -> None:
+    """Duplicate `idempotency_key` submissions return the existing row without duplication."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+
+    first = _make_action(action_id="act-first")
+    duplicate = _make_action(action_id="act-second")
+    assert first.idempotency_key == duplicate.idempotency_key
+
+    saved_first = await store.enqueue_action(first)
+    saved_duplicate = await store.enqueue_action(duplicate)
+
+    assert saved_first.action_id == "act-first"
+    assert saved_duplicate == saved_first
+    assert await store.get_action("act-second") is None
+
+    entries = await store.list_audit_entries(first.incident_id)
+    assert [entry.event_type for entry in entries] == ["action_enqueued"]
+
+
+async def test_concurrent_approval_cas_succeeds_exactly_once(tmp_path: Path) -> None:
+    """Concurrent `PENDING -> APPROVED` races allow exactly one winner."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+    action = await store.enqueue_action(_make_action())
+
+    async def attempt(actor_idx: int) -> ProposedAction:
+        return await store.transition_action(
+            action.action_id,
+            expected_status=ApprovalStatus.PENDING,
+            new_status=ApprovalStatus.APPROVED,
+            actor=f"discord:oncall-{actor_idx}",
+        )
+
+    results = await asyncio.gather(*(attempt(i) for i in range(10)), return_exceptions=True)
+
+    winners = [r for r in results if isinstance(r, ProposedAction)]
+    conflicts = [r for r in results if isinstance(r, InvalidStateTransitionError)]
+
+    assert len(winners) == 1
+    assert winners[0].status is ApprovalStatus.APPROVED
+    assert len(conflicts) == 9
+
+    entries = await store.list_audit_entries(action.incident_id)
+    assert [entry.event_type for entry in entries] == ["action_enqueued", "action_approved"]
+
+
+async def test_illegal_state_transitions_fail_atomically(tmp_path: Path) -> None:
+    """Illegal transitions leave stored state and audit log unchanged."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+
+    with pytest.raises(ActionNotFoundError):
+        await store.transition_action(
+            "act-missing",
+            expected_status=ApprovalStatus.PENDING,
+            new_status=ApprovalStatus.APPROVED,
+            actor="discord:oncall-1",
+        )
+
+    dismissed_action = await store.enqueue_action(_make_action(action_id="act-dismiss", sha="111"))
+    await store.transition_action(
+        dismissed_action.action_id,
+        expected_status=ApprovalStatus.PENDING,
+        new_status=ApprovalStatus.DISMISSED,
+        actor="discord:oncall-1",
+    )
+
+    with pytest.raises(InvalidStateTransitionError) as exc_info:
+        await store.transition_action(
+            dismissed_action.action_id,
+            expected_status=ApprovalStatus.DISMISSED,
+            new_status=ApprovalStatus.APPROVED,
+            actor="discord:oncall-1",
+        )
+    assert exc_info.value.current_status is ApprovalStatus.DISMISSED
+
+    executed_action = await store.enqueue_action(_make_action(action_id="act-exec", sha="222"))
+    await store.transition_action(
+        executed_action.action_id,
+        expected_status=ApprovalStatus.PENDING,
+        new_status=ApprovalStatus.APPROVED,
+        actor="discord:oncall-1",
+    )
+    await store.transition_action(
+        executed_action.action_id,
+        expected_status=ApprovalStatus.APPROVED,
+        new_status=ApprovalStatus.EXECUTED,
+        actor="discord:oncall-1",
+    )
+
+    with pytest.raises(InvalidStateTransitionError):
+        await store.transition_action(
+            executed_action.action_id,
+            expected_status=ApprovalStatus.EXECUTED,
+            new_status=ApprovalStatus.APPROVED,
+            actor="discord:oncall-1",
+        )
+
+    assert (await store.get_action(dismissed_action.action_id)) is not None
+    reloaded_dismissed = await store.get_action(dismissed_action.action_id)
+    reloaded_executed = await store.get_action(executed_action.action_id)
+    assert reloaded_dismissed is not None and reloaded_dismissed.status is ApprovalStatus.DISMISSED
+    assert reloaded_executed is not None and reloaded_executed.status is ApprovalStatus.EXECUTED
+
+
+async def test_audit_log_immutability_triggers_block_update_and_delete(tmp_path: Path) -> None:
+    """SQLite triggers reject raw UPDATE and DELETE statements against `audit_log`."""
+    db_file = tmp_path / "warroom.db"
+    store = SqliteApprovalStore(db_file)
+    await store.initialize()
+
+    entry = AuditEntry(
+        entry_id="aud-immutable-1",
+        incident_id="inc-audit",
+        action_id=None,
+        actor="system:triage",
+        event_type="triage_completed",
+        detail={"confidence": 0.92},
+    )
+    await store.append_audit(entry)
+
+    entries = await store.list_audit_entries("inc-audit")
+    assert len(entries) == 1
+    assert entries[0].entry_id == "aud-immutable-1"
+    assert entries[0].detail == {"confidence": 0.92}
+
+    async with aiosqlite.connect(db_file) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="audit_log is immutable"):
+            await conn.execute(
+                "UPDATE audit_log SET actor = 'attacker' WHERE entry_id = ?",
+                ("aud-immutable-1",),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="audit_log is immutable"):
+            await conn.execute(
+                "DELETE FROM audit_log WHERE entry_id = ?",
+                ("aud-immutable-1",),
+            )
+
+    after = await store.list_audit_entries("inc-audit")
+    assert len(after) == 1
+    assert after[0].actor == "system:triage"
