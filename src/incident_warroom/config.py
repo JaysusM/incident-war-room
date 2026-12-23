@@ -1,0 +1,88 @@
+"""Application settings loaded from environment variables and `.env`."""
+
+from enum import StrEnum
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RuntimeMode(StrEnum):
+    """Execution mode controlling live vs. deterministic offline providers."""
+
+    OFFLINE = "offline"
+    LIVE = "live"
+
+
+class Settings(BaseSettings):
+    """Typed runtime configuration for `incident-warroom`.
+
+    Live credentials are optional in `offline` mode so the entire test and eval
+    suite can execute without network access or external secrets.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    warroom_mode: RuntimeMode = RuntimeMode.OFFLINE
+    log_level: str = "INFO"
+
+    # API server
+    api_host: str = "127.0.0.1"
+    api_port: int = 8000
+
+    # Persistence
+    database_path: Path = Path("./data/incident_warroom.db")
+
+    # Server-side HITL RBAC allowlist (comma-separated actor IDs)
+    authorized_approvers: str = Field(default="")
+
+    # LLM & telemetry pricing
+    llm_model: str = "test"
+    llm_cost_per_1k_input_usd: float = 0.0025
+    llm_cost_per_1k_output_usd: float = 0.0100
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+
+    # Webhook signature secrets
+    github_webhook_secret: SecretStr | None = None
+    sentry_webhook_secret: SecretStr | None = None
+
+    # External MCP credentials & endpoints
+    github_token: SecretStr | None = None
+    github_mcp_url: str | None = None
+    sentry_auth_token: SecretStr | None = None
+    sentry_org: str | None = None
+    sentry_mcp_url: str | None = None
+    linear_api_key: SecretStr | None = None
+    linear_mcp_url: str | None = None
+
+    # MCP resilience defaults
+    mcp_timeout_seconds: float = 5.0
+    mcp_max_retries: int = 2
+    mcp_circuit_breaker_threshold: int = 3
+    mcp_circuit_breaker_reset_seconds: float = 30.0
+
+    # ChatOps adapters
+    discord_bot_token: SecretStr | None = None
+    discord_channel_id: int | None = None
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: int | None = None
+
+    @property
+    def approver_allowlist(self) -> frozenset[str]:
+        """Parse comma-separated `AUTHORIZED_APPROVERS` into a normalized set."""
+        return frozenset(
+            actor.strip() for actor in self.authorized_approvers.split(",") if actor.strip()
+        )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return a cached `Settings` instance."""
+    return Settings()
