@@ -3,7 +3,7 @@
 import time
 
 import pytest
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 
 from incident_warroom.domain.errors import (
     ActionNotPermittedError,
@@ -16,13 +16,15 @@ from incident_warroom.domain.models import (
     IncidentEvent,
     IncidentSource,
     McpServerHealth,
+    McpToolDescriptor,
     ProposedAction,
     build_idempotency_key,
 )
 from incident_warroom.mcp.clients import LiveMcpClient
+from incident_warroom.mcp.errors import McpServerError, McpToolDiscoveryError
 from incident_warroom.mcp.mocks import FaultInjectionRule, FaultMode, OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpProvider, McpRegistry, McpServerName
-from incident_warroom.mcp.resilience import McpServerError, ResilienceConfig
+from incident_warroom.mcp.resilience import ResilienceConfig
 
 
 def _make_event(event_id: str = "inc-42") -> IncidentEvent:
@@ -182,13 +184,14 @@ async def test_partial_and_total_outages_degrade_gracefully_without_raising() ->
     assert down_ctx.degraded_servers == ["github"]
 
 
-async def test_run_readonly_tool_enforces_read_allowlist_and_sql_guard() -> None:
-    """`run_readonly_tool` permits safe reads and blocks writes or unsafe SQL."""
+async def test_run_readonly_tool_enforces_discovery_read_policy_and_sql_guard() -> None:
+    """`run_readonly_tool` allows discovered read-only tools and blocks writes/unsafe SQL."""
     db_server = OfflineFakeMcpServer(
         McpServerName.DATABASE,
         fixture_data={"tools": {"run_readonly_query": {"rows": [{"count": 3}]}}},
     )
     registry = McpRegistry({McpServerName.DATABASE: db_server})
+    await registry.discover_readonly_tools()
 
     ok = await registry.run_readonly_tool(
         McpServerName.DATABASE,
@@ -207,8 +210,87 @@ async def test_run_readonly_tool_enforces_read_allowlist_and_sql_guard() -> None
         )
     assert len(db_server.tool_calls) == 1
 
+    # Discovered write tool is blocked from read-only execution.
     with pytest.raises(ActionNotPermittedError):
-        await registry.run_readonly_tool(McpServerName.GITHUB, "create_pull_request", {})
+        await registry.run_readonly_tool(McpServerName.DATABASE, "execute_sql", {})
+
+    # Tool not advertised by the server raises `McpToolDiscoveryError`.
+    with pytest.raises(McpToolDiscoveryError):
+        await registry.run_readonly_tool(McpServerName.DATABASE, "get_nonexistent", {})
+
+
+async def test_discover_readonly_tools_filters_writes_and_handles_partial_failure() -> None:
+    """Dynamic `list_tools()` filters out write/destructive tools and survives partial outages."""
+    registry = McpRegistry(
+        {
+            McpServerName.GITHUB: OfflineFakeMcpServer(McpServerName.GITHUB),
+            McpServerName.DATABASE: OfflineFakeMcpServer(McpServerName.DATABASE),
+            McpServerName.SENTRY: OfflineFakeMcpServer(
+                McpServerName.SENTRY,
+                fault_rule=FaultInjectionRule(
+                    server=McpServerName.SENTRY, mode=FaultMode.SERVER_ERROR_500
+                ),
+            ),
+        },
+        resilience_config=ResilienceConfig(max_retries=0, base_backoff_seconds=0.0),
+    )
+
+    toolset = await registry.discover_readonly_tools()
+    readonly_names = {(tool.server, tool.name) for tool in toolset.readonly_tools}
+
+    assert ("github", "get_file_contents") in readonly_names
+    assert ("github", "search_code") in readonly_names
+    assert ("database", "run_readonly_query") in readonly_names
+    assert ("github", "create_pull_request") not in readonly_names
+    assert ("github", "delete_branch") not in readonly_names
+    assert ("database", "execute_sql") not in readonly_names
+    assert set(toolset.blocked_write_tools) == {
+        "github:create_pull_request",
+        "github:delete_branch",
+        "database:execute_sql",
+    }
+    assert toolset.degraded_servers == ["sentry"]
+    assert set(toolset.skipped_servers) == {"server_logs", "linear"}
+
+
+async def test_discover_readonly_tools_raises_error_when_no_usable_tools_found() -> None:
+    """When zero read-only tools are discovered, fail explicitly with `McpToolDiscoveryError`."""
+    empty_registry = McpRegistry()
+    with pytest.raises(McpToolDiscoveryError):
+        await empty_registry.discover_readonly_tools()
+
+    write_only_server = OfflineFakeMcpServer(
+        McpServerName.GITHUB,
+        tools=[
+            McpToolDescriptor(
+                server="github",
+                name="delete_branch",
+                read_only_hint=False,
+                destructive_hint=True,
+            ),
+            McpToolDescriptor(server="github", name="create_pull_request", read_only_hint=False),
+        ],
+    )
+    with pytest.raises(McpToolDiscoveryError):
+        await McpRegistry({McpServerName.GITHUB: write_only_server}).discover_readonly_tools()
+
+    no_tools_server = OfflineFakeMcpServer(McpServerName.GITHUB, tools=[])
+    with pytest.raises(McpToolDiscoveryError):
+        await McpRegistry({McpServerName.GITHUB: no_tools_server}).discover_readonly_tools()
+
+    all_down = McpRegistry(
+        {
+            McpServerName.GITHUB: OfflineFakeMcpServer(
+                McpServerName.GITHUB,
+                fault_rule=FaultInjectionRule(
+                    server=McpServerName.GITHUB, mode=FaultMode.SERVER_ERROR_500
+                ),
+            ),
+        },
+        resilience_config=ResilienceConfig(max_retries=0, base_backoff_seconds=0.0),
+    )
+    with pytest.raises(McpToolDiscoveryError):
+        await all_down.discover_readonly_tools()
 
 
 async def test_execute_approved_action_enforces_approval_allowlist_paths_and_branch() -> None:
@@ -303,3 +385,15 @@ def test_live_mcp_client_protocol_conformance_and_result_normalization() -> None
     )
     with pytest.raises(McpServerError, match="upstream failure"):
         client.normalize_tool_result(err_result)
+
+    sdk_tool = Tool(
+        name="search_code",
+        description="Search repository source files",
+        input_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+        annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False),
+    )
+    descriptor = client.normalize_tool_descriptor(sdk_tool)
+    assert descriptor.server == "github"
+    assert descriptor.name == "search_code"
+    assert descriptor.read_only_hint is True
+    assert descriptor.destructive_hint is False

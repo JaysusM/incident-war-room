@@ -194,8 +194,9 @@ classDiagram
 
     class AccessPolicy {
         +authorized_approvers: frozenset~str~
-        +read_only_tools: frozenset
+        +extra_read_only_tools: frozenset
         +allowed_write_tools: frozenset
+        +classify_discovered_tool(tool) ActionRisk
         +classify_tool(server, tool_name) ActionRisk
         +is_authorized_approver(actor) bool
         +evaluate_action(action, actor) PolicyDecision
@@ -231,6 +232,7 @@ classDiagram
     class McpProvider {
         <<Protocol>>
         +server_name: McpServerName
+        +list_tools() list~McpToolDescriptor~
         +fetch_context(event) dict
         +execute_tool(tool_name, arguments) dict
     }
@@ -240,6 +242,7 @@ classDiagram
     }
 
     class McpRegistry {
+        +discover_readonly_tools() DiscoveredToolset
         +gather_incident_context(event) AggregatedContext
         +execute_approved_action(action) dict
     }

@@ -10,11 +10,13 @@ Prefer explicit, self-explanatory names over cryptic acronyms or jargon:
 - Use **`OfflineFakeMcpServer`** (not `MockMcpProvider`).
 - Spell out **`Human-in-the-Loop`** in docs, diagrams, comments, and field names (`requires_human_approval`) instead of `HITL`.
 - Keep roadmap/phase references out of source code (`src/` and `tests/`); track delivery phases only in `PLAN.md` and `AGENTS.md`.
+- Keep custom exception hierarchies in dedicated `errors.py` modules per package (e.g., `domain/errors.py`, `mcp/errors.py`) rather than inline in logic files.
 
 ## 2. Hard Security Boundaries (Never Bypass)
 
-1. **Strictly Read-Only Investigation:**
+1. **Strictly Read-Only Investigation (Dynamic Discovery + Fail-Closed Filter):**
    - The `pydantic-ai` investigation agent must NEVER be registered with write-capable MCP tools.
+   - Investigation tools are discovered dynamically via MCP `list_tools()`, filtered server-side by `AccessPolicy.classify_discovered_tool()` (annotation-first `read_only_hint` + safe read-prefix fallback), and fail explicitly (`McpToolDiscoveryError`) if no usable read-only tools are available.
    - All write actions (specifically Pull Request / Merge Request creation) are emitted only as inert `PENDING` `ProposedAction` records and must pass through `ApprovalGateService` + `AccessPolicy` + `AUTHORIZED_APPROVERS` RBAC.
 
 2. **Protected Repository Paths (Never Modify in Bot PRs/MRs):**

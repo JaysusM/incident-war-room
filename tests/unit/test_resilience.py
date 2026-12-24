@@ -6,14 +6,16 @@ import pytest
 
 from incident_warroom.domain.errors import ProtectedPathError, UnsafeQueryError
 from incident_warroom.domain.models import McpServerHealth
-from incident_warroom.mcp.resilience import (
-    CutoffState,
-    FailureCutoff,
+from incident_warroom.mcp.errors import (
     McpClientError,
     McpMalformedPayloadError,
     McpRateLimitError,
     McpServerError,
     McpTimeoutError,
+)
+from incident_warroom.mcp.resilience import (
+    CutoffState,
+    FailureCutoff,
     ResilienceConfig,
     execute_with_resilience,
 )

@@ -1,5 +1,6 @@
-"""Server-side READ/WRITE allowlists and RBAC policy evaluation."""
+"""Server-side dynamic READ/WRITE classification, write allowlists, and RBAC."""
 
+import re
 from collections.abc import Iterable
 from typing import Final
 
@@ -20,50 +21,59 @@ from incident_warroom.domain.guards import (
     validate_pr_paths,
     validate_readonly_sql,
 )
-from incident_warroom.domain.models import ActionRisk, ProposedAction
+from incident_warroom.domain.models import ActionRisk, McpToolDescriptor, ProposedAction
 
-DEFAULT_READ_ONLY_TOOLS: Final[frozenset[tuple[str, str]]] = frozenset(
+# Safe read-only tool-name prefixes used ONLY as fallback when a legacy MCP server
+# omits `ToolAnnotations.read_only_hint` (`None`).
+READ_ONLY_TOOL_PREFIXES: Final[tuple[str, ...]] = (
+    "get_",
+    "list_",
+    "search_",
+    "read_",
+    "describe_",
+    "fetch_",
+    "show_",
+    "explain_",
+    "query_",
+    "find_",
+    "inspect_",
+    "tail_",
+)
+
+# Mutating verb tokens that always disqualify an unannotated tool from read-only access.
+MUTATING_TOOL_TOKENS: Final[frozenset[str]] = frozenset(
     {
-        # GitHub read-only inspection
-        ("github", "get_commit"),
-        ("github", "list_commits"),
-        ("github", "get_pull_request"),
-        ("github", "list_recent_prs"),
-        ("github", "get_workflow_run"),
-        ("github", "get_file_contents"),
-        ("github", "get_repository_tree"),
-        ("github", "get_diff"),
-        ("github", "search_code"),
-        # GitLab read-only inspection
-        ("gitlab", "get_commit"),
-        ("gitlab", "list_commits"),
-        ("gitlab", "get_merge_request"),
-        ("gitlab", "list_recent_mrs"),
-        ("gitlab", "get_file_contents"),
-        ("gitlab", "get_repository_tree"),
-        ("gitlab", "get_diff"),
-        ("gitlab", "search_code"),
-        # Optional server logs, Sentry, and Linear (read-only)
-        ("server_logs", "query_logs"),
-        ("server_logs", "search_logs"),
-        ("server_logs", "get_error_traces"),
-        ("server_logs", "tail_service_logs"),
-        ("sentry", "get_issue"),
-        ("sentry", "list_issues"),
-        ("sentry", "get_issue_events"),
-        ("sentry", "get_release"),
-        ("linear", "search_issues"),
-        ("linear", "get_issue"),
-        ("linear", "list_issues"),
-        ("linear", "get_team"),
-        # Optional internal Database MCP (read-only inspection)
-        ("database", "list_tables"),
-        ("database", "describe_table"),
-        ("database", "describe_schema"),
-        ("database", "run_readonly_query"),
-        ("database", "explain_query"),
+        "alter",
+        "approve",
+        "close",
+        "create",
+        "delete",
+        "drop",
+        "exec",
+        "execute",
+        "force",
+        "grant",
+        "insert",
+        "merge",
+        "patch",
+        "post",
+        "purge",
+        "push",
+        "put",
+        "remove",
+        "reopen",
+        "resolve",
+        "revert",
+        "revoke",
+        "set",
+        "truncate",
+        "update",
+        "write",
     }
 )
+
+_TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
+_SAFE_NOUN_PHRASES = re.compile(r"(?<![a-z0-9])merge_requests?(?![a-z0-9])")
 
 # Deny-by-default write allowlist: EVERY server/tool is non-writable except
 # opening Pull Requests / Merge Requests on Git repositories after human approval.
@@ -73,6 +83,15 @@ DEFAULT_ALLOWED_WRITE_TOOLS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("gitlab", "create_merge_request"),
     }
 )
+
+
+def _matches_safe_readonly_name(tool_name: str) -> bool:
+    normalized = tool_name.strip().lower()
+    if not normalized or not normalized.startswith(READ_ONLY_TOOL_PREFIXES):
+        return False
+    scrubbed = _SAFE_NOUN_PHRASES.sub("mr", normalized)
+    tokens = {tok for tok in _TOKEN_SPLIT.split(scrubbed) if tok}
+    return tokens.isdisjoint(MUTATING_TOOL_TOKENS)
 
 
 class PolicyDecision(BaseModel):
@@ -86,28 +105,33 @@ class PolicyDecision(BaseModel):
 
 
 class AccessPolicy:
-    """Enforces deny-by-default READ/WRITE allowlists, protected PR paths, and RBAC.
+    """Enforces dynamic READ filtering, strict WRITE allowlists, protected PR paths, and RBAC.
 
-    Everything is non-writable except Pull Request / Merge Request creation on
-    Git repositories (`DEFAULT_ALLOWED_WRITE_TOOLS`), which still requires an
-    approver in `AUTHORIZED_APPROVERS` and safe repository paths.
+    Read-only classification (annotation-first, fail-closed):
+    1. Explicit `destructive_hint=True` or `read_only_hint=False` -> `WRITE`.
+    2. Explicit `read_only_hint=True` -> `READ`.
+    3. Explicit `extra_read_only_tools` override -> `READ`.
+    4. Unannotated legacy tools (`read_only_hint=None`): `READ` only if starting with
+       a safe read-only prefix and containing no mutating verb tokens; else `WRITE`.
+
+    Write execution is unconditionally denied for every server/tool EXCEPT Git PR/MR
+    creation (`DEFAULT_ALLOWED_WRITE_TOOLS`) with safe paths and `AUTHORIZED_APPROVERS`.
     """
 
     def __init__(
         self,
         authorized_approvers: Iterable[str],
         *,
-        read_only_tools: Iterable[tuple[str, str]] | None = None,
+        extra_read_only_tools: Iterable[tuple[str, str]] | None = None,
         allowed_write_tools: Iterable[tuple[str, str]] | None = None,
         protected_path_patterns: Iterable[str] | None = None,
     ) -> None:
         self.authorized_approvers: Final[frozenset[str]] = frozenset(
             actor.strip() for actor in authorized_approvers if actor.strip()
         )
-        source_reads = DEFAULT_READ_ONLY_TOOLS if read_only_tools is None else read_only_tools
-        self.read_only_tools: Final[frozenset[tuple[str, str]]] = frozenset(
+        self.extra_read_only_tools: Final[frozenset[tuple[str, str]]] = frozenset(
             (server.strip().lower(), tool.strip().lower())
-            for server, tool in source_reads
+            for server, tool in (extra_read_only_tools or ())
             if server.strip() and tool.strip()
         )
         source_writes = (
@@ -124,10 +148,31 @@ class AccessPolicy:
             else tuple(protected_path_patterns)
         )
 
-    def classify_tool(self, server: str, tool_name: str) -> ActionRisk:
+    def classify_discovered_tool(self, tool: McpToolDescriptor) -> ActionRisk:
+        """Classify a dynamically discovered MCP tool using annotations first, then safe prefix."""
+        if tool.destructive_hint is True or tool.read_only_hint is False:
+            return ActionRisk.WRITE
+        if tool.read_only_hint is True:
+            return ActionRisk.READ
+        return self.classify_tool(tool.server, tool.name)
+
+    def classify_tool(
+        self,
+        server: str,
+        tool_name: str,
+        *,
+        descriptor: McpToolDescriptor | None = None,
+    ) -> ActionRisk:
         """Classify a `(server, tool_name)` pair as READ or WRITE (deny-by-default)."""
+        if descriptor is not None:
+            return self.classify_discovered_tool(descriptor)
+
         pair = (server.strip().lower(), tool_name.strip().lower())
-        if pair[0] and pair[1] and pair in self.read_only_tools:
+        if not pair[0] or not pair[1]:
+            return ActionRisk.WRITE
+        if pair in self.extra_read_only_tools:
+            return ActionRisk.READ
+        if _matches_safe_readonly_name(pair[1]):
             return ActionRisk.READ
         return ActionRisk.WRITE
 
@@ -135,11 +180,16 @@ class AccessPolicy:
         """Return whether `actor` matches `AUTHORIZED_APPROVERS` (exact, fail-closed)."""
         return bool(actor) and actor == actor.strip() and actor in self.authorized_approvers
 
-    def validate_action_policy(self, action: ProposedAction) -> None:
+    def validate_action_policy(
+        self,
+        action: ProposedAction,
+        *,
+        descriptor: McpToolDescriptor | None = None,
+    ) -> None:
         """Validate tool allowlists, SQL safety, and protected paths independent of actor RBAC."""
         normalized_server = action.target_server.strip().lower()
         normalized_tool = action.tool_name.strip().lower()
-        server_risk = self.classify_tool(normalized_server, normalized_tool)
+        server_risk = self.classify_tool(normalized_server, normalized_tool, descriptor=descriptor)
         effective_risk = (
             ActionRisk.WRITE
             if server_risk is ActionRisk.WRITE or action.risk is ActionRisk.WRITE
@@ -166,11 +216,17 @@ class AccessPolicy:
                 protected_patterns=self.protected_path_patterns,
             )
 
-    def evaluate_action(self, action: ProposedAction, actor: str | None = None) -> PolicyDecision:
+    def evaluate_action(
+        self,
+        action: ProposedAction,
+        actor: str | None = None,
+        *,
+        descriptor: McpToolDescriptor | None = None,
+    ) -> PolicyDecision:
         """Evaluate whether an action may execute directly or requires human approval."""
         normalized_server = action.target_server.strip().lower()
         normalized_tool = action.tool_name.strip().lower()
-        server_risk = self.classify_tool(normalized_server, normalized_tool)
+        server_risk = self.classify_tool(normalized_server, normalized_tool, descriptor=descriptor)
         effective_risk = (
             ActionRisk.WRITE
             if server_risk is ActionRisk.WRITE or action.risk is ActionRisk.WRITE
@@ -178,7 +234,7 @@ class AccessPolicy:
         )
 
         try:
-            self.validate_action_policy(action)
+            self.validate_action_policy(action, descriptor=descriptor)
         except UnsafeQueryError as exc:
             return PolicyDecision(
                 allowed=False,
@@ -227,8 +283,9 @@ class AccessPolicy:
 
 __all__ = [
     "DEFAULT_ALLOWED_WRITE_TOOLS",
-    "DEFAULT_READ_ONLY_TOOLS",
+    "MUTATING_TOOL_TOKENS",
     "PROTECTED_PATH_PATTERNS",
+    "READ_ONLY_TOOL_PREFIXES",
     "AccessPolicy",
     "ActionNotFoundError",
     "ActionNotPermittedError",

@@ -9,6 +9,7 @@ from incident_warroom.domain.models import (
     ApprovalStatus,
     IncidentEvent,
     IncidentSource,
+    McpToolDescriptor,
     ProposedAction,
     build_idempotency_key,
     is_valid_transition,
@@ -56,12 +57,12 @@ def _make_action(
         ("server_logs", "query_logs"),
         ("sentry", "get_issue"),
         ("linear", "search_issues"),
-        ("database", "run_readonly_query"),
         ("database", "describe_schema"),
+        ("loki", "tail_service_logs"),
     ],
 )
-def test_classify_known_read_only_tools(server: str, tool_name: str) -> None:
-    """Explicitly allowlisted read-only tools classify as READ."""
+def test_classify_unannotated_safe_read_prefix_tools(server: str, tool_name: str) -> None:
+    """Unannotated tools with safe read-only prefixes and no mutating verbs classify as READ."""
     policy = AccessPolicy(authorized_approvers=frozenset())
     assert policy.classify_tool(server, tool_name) is ActionRisk.READ
 
@@ -74,15 +75,54 @@ def test_classify_known_read_only_tools(server: str, tool_name: str) -> None:
         ("linear", "create_issue"),
         ("sentry", "resolve_issue"),
         ("github", "unregistered_tool"),
-        ("unknown_server", "get_commit"),
+        ("github", "get_or_create_branch"),
+        ("server_logs", "list_and_delete_logs"),
+        ("database", "run_readonly_query"),
         ("", "get_commit"),
         ("github", "   "),
     ],
 )
 def test_classify_write_and_unknown_tools_deny_by_default(server: str, tool_name: str) -> None:
-    """Mutating and unregistered tools default to WRITE (deny-by-default)."""
+    """Mutating, ambiguous, and non-read-prefixed unannotated tools default to WRITE."""
     policy = AccessPolicy(authorized_approvers=frozenset())
     assert policy.classify_tool(server, tool_name) is ActionRisk.WRITE
+
+
+def test_classify_discovered_tool_uses_mcp_annotations_first_and_overrides() -> None:
+    """Explicit MCP `ToolAnnotations` take precedence over tool naming heuristics."""
+    policy = AccessPolicy(
+        authorized_approvers=frozenset(),
+        extra_read_only_tools=[("database", "query")],
+    )
+
+    # Explicit read_only_hint=True allows non-prefixed names like `run_readonly_query`.
+    annotated_read = McpToolDescriptor(
+        server="database",
+        name="run_readonly_query",
+        read_only_hint=True,
+        destructive_hint=False,
+    )
+    assert policy.classify_discovered_tool(annotated_read) is ActionRisk.READ
+
+    # Explicit read_only_hint=False or destructive_hint=True overrides innocent `get_` prefix!
+    misleading_write = McpToolDescriptor(
+        server="github",
+        name="get_commit",
+        read_only_hint=False,
+    )
+    assert policy.classify_discovered_tool(misleading_write) is ActionRisk.WRITE
+
+    destructive_read_name = McpToolDescriptor(
+        server="database",
+        name="list_tables",
+        read_only_hint=True,
+        destructive_hint=True,
+    )
+    assert policy.classify_discovered_tool(destructive_read_name) is ActionRisk.WRITE
+
+    # Explicit operator override handles legacy unannotated bare names like Postgres `query`.
+    legacy_query = McpToolDescriptor(server="database", name="query")
+    assert policy.classify_discovered_tool(legacy_query) is ActionRisk.READ
 
 
 def test_empty_approver_allowlist_fails_closed() -> None:
@@ -257,6 +297,11 @@ def test_all_writes_except_git_pr_mr_creation_are_unconditionally_denied(
 def test_unsafe_db_query_is_blocked_even_on_readonly_tool() -> None:
     """Mutating or stacked SQL is blocked by the read-only SQL sanity guard."""
     policy = AccessPolicy(authorized_approvers=["discord:oncall-1"])
+    descriptor = McpToolDescriptor(
+        server="database",
+        name="run_readonly_query",
+        read_only_hint=True,
+    )
     unsafe_readonly_call = ProposedAction(
         action_id="act-db-sql",
         incident_id="inc-1",
@@ -272,7 +317,11 @@ def test_unsafe_db_query_is_blocked_even_on_readonly_tool() -> None:
             arguments={"query": "SELECT * FROM orders; DROP TABLE orders"},
         ),
     )
-    unsafe_decision = policy.evaluate_action(unsafe_readonly_call, actor="discord:oncall-1")
+    unsafe_decision = policy.evaluate_action(
+        unsafe_readonly_call,
+        actor="discord:oncall-1",
+        descriptor=descriptor,
+    )
     assert unsafe_decision.allowed is False
     assert "unsafe database query" in unsafe_decision.reason.lower()
 

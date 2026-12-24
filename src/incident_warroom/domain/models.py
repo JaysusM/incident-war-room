@@ -62,6 +62,19 @@ class McpServerHealth(StrEnum):
     CUTOFF_OPEN = "cutoff_open"
 
 
+class McpToolDescriptor(BaseModel):
+    """Tool metadata advertised dynamically by an MCP server via `tools/list`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    server: NonBlankStr
+    name: NonBlankStr
+    description: str = ""
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    read_only_hint: bool | None = None
+    destructive_hint: bool | None = None
+
+
 VALID_APPROVAL_TRANSITIONS: Final[Mapping[ApprovalStatus, frozenset[ApprovalStatus]]] = {
     ApprovalStatus.PENDING: frozenset({ApprovalStatus.APPROVED, ApprovalStatus.DISMISSED}),
     ApprovalStatus.APPROVED: frozenset({ApprovalStatus.EXECUTED, ApprovalStatus.FAILED}),

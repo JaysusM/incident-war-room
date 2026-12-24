@@ -1,4 +1,4 @@
-"""MCP client manager orchestrating parallel VCS, optional log, and optional DB calls."""
+"""MCP client manager orchestrating dynamic tool discovery, parallel reads, and write guards."""
 
 import asyncio
 import time
@@ -15,13 +15,14 @@ from incident_warroom.domain.models import (
     ApprovalStatus,
     IncidentEvent,
     McpServerHealth,
+    McpToolDescriptor,
     ProposedAction,
 )
 from incident_warroom.domain.policy import AccessPolicy
+from incident_warroom.mcp.errors import McpServerError, McpToolDiscoveryError
 from incident_warroom.mcp.resilience import (
     FailureCutoff,
     McpCallResult,
-    McpServerError,
     ResilienceConfig,
     execute_with_resilience,
 )
@@ -54,6 +55,10 @@ class McpProvider(Protocol):
         """Return the canonical MCP server identifier."""
         ...
 
+    async def list_tools(self) -> list[McpToolDescriptor]:
+        """Discover tools advertised by this MCP server via `tools/list`."""
+        ...
+
     async def fetch_context(self, event: IncidentEvent) -> dict[str, Any]:
         """Execute read-only evidence collection for the given incident event."""
         ...
@@ -61,6 +66,18 @@ class McpProvider(Protocol):
     async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Execute a named MCP tool call after policy and Human-in-the-Loop verification."""
         ...
+
+
+class DiscoveredToolset(BaseModel):
+    """Verified read-only tools discovered dynamically across configured MCP servers."""
+
+    model_config = ConfigDict(frozen=True)
+
+    readonly_tools: list[McpToolDescriptor] = Field(default_factory=list[McpToolDescriptor])
+    blocked_write_tools: list[str] = Field(default_factory=list)
+    server_health: dict[str, McpServerHealth] = Field(default_factory=dict)
+    degraded_servers: list[str] = Field(default_factory=list)
+    skipped_servers: list[str] = Field(default_factory=list)
 
 
 class AggregatedContext(BaseModel):
@@ -94,6 +111,8 @@ class McpRegistry:
         self._default_config = resilience_config or ResilienceConfig()
         self._server_configs: dict[McpServerName, ResilienceConfig] = dict(server_configs or {})
         self._sleep = sleep
+        self._discovered_servers: set[McpServerName] = set()
+        self._discovered_tools: dict[tuple[McpServerName, str], McpToolDescriptor] = {}
         self.cutoffs: dict[McpServerName, FailureCutoff] = {
             name: FailureCutoff(
                 name.value,
@@ -105,6 +124,80 @@ class McpRegistry:
 
     def _config_for(self, server: McpServerName) -> ResilienceConfig:
         return self._server_configs.get(server, self._default_config)
+
+    async def discover_readonly_tools(self, *, require_tools: bool = True) -> DiscoveredToolset:
+        """Discover tools concurrently via `list_tools()` and expose only verified READ tools.
+
+        Raises `McpToolDiscoveryError` when `require_tools=True` and no usable
+        read-only tools are discovered across configured servers.
+        """
+        skipped_servers = [
+            server.value for server in OPTIONAL_MCP_SERVERS if server not in self._providers
+        ]
+        if not self._providers:
+            if require_tools:
+                raise McpToolDiscoveryError(
+                    "registry",
+                    "No MCP servers are configured; cannot discover read-only tools.",
+                )
+            return DiscoveredToolset(skipped_servers=skipped_servers)
+
+        async def _list_one(
+            name: McpServerName,
+            provider: McpProvider,
+        ) -> McpCallResult[list[McpToolDescriptor]]:
+            return await execute_with_resilience(
+                name.value,
+                provider.list_tools,
+                config=self._config_for(name),
+                cutoff=self.cutoffs[name],
+                sleep=self._sleep,
+            )
+
+        results = await asyncio.gather(
+            *(_list_one(name, provider) for name, provider in self._providers.items())
+        )
+
+        readonly_tools: list[McpToolDescriptor] = []
+        blocked_write_tools: list[str] = []
+        server_health: dict[str, McpServerHealth] = {}
+        degraded_servers: list[str] = []
+
+        for name, result in zip(self._providers.keys(), results, strict=True):
+            server_health[result.server] = result.health
+            if result.health is not McpServerHealth.HEALTHY:
+                degraded_servers.append(result.server)
+            if not result.ok or result.data is None:
+                continue
+
+            self._discovered_servers.add(name)
+            for key in [k for k in self._discovered_tools if k[0] is name]:
+                del self._discovered_tools[key]
+
+            for descriptor in result.data:
+                normalized_key = (name, descriptor.name.strip().lower())
+                self._discovered_tools[normalized_key] = descriptor
+                if self.policy.classify_discovered_tool(descriptor) is ActionRisk.READ:
+                    readonly_tools.append(descriptor)
+                else:
+                    blocked_write_tools.append(f"{name.value}:{descriptor.name}")
+
+        if require_tools and not readonly_tools:
+            raise McpToolDiscoveryError(
+                "registry",
+                (
+                    "No usable read-only MCP tools were discovered across configured servers "
+                    f"(degraded={degraded_servers}, blocked_writes={blocked_write_tools})."
+                ),
+            )
+
+        return DiscoveredToolset(
+            readonly_tools=readonly_tools,
+            blocked_write_tools=blocked_write_tools,
+            server_health=server_health,
+            degraded_servers=degraded_servers,
+            skipped_servers=skipped_servers,
+        )
 
     async def gather_incident_context(self, event: IncidentEvent) -> AggregatedContext:
         """Query all configured MCP servers concurrently with graceful degradation."""
@@ -161,10 +254,24 @@ class McpRegistry:
         tool_name: str,
         arguments: dict[str, Any] | None = None,
     ) -> McpCallResult[dict[str, Any]]:
-        """Execute an explicitly read-only MCP tool with SQL safety and resilience."""
-        if self.policy.classify_tool(server.value, tool_name) is not ActionRisk.READ:
+        """Execute a verified read-only MCP tool with discovery, SQL safety, and resilience."""
+        normalized_tool = tool_name.strip().lower()
+        descriptor = self._discovered_tools.get((server, normalized_tool))
+
+        if server in self._discovered_servers and descriptor is None:
+            raise McpToolDiscoveryError(
+                server.value,
+                f"Tool '{tool_name}' was not advertised by MCP server '{server.value}'.",
+            )
+
+        if (
+            self.policy.classify_tool(server.value, tool_name, descriptor=descriptor)
+            is not ActionRisk.READ
+        ):
             raise ActionNotPermittedError(
-                reason=f"Tool '{server.value}:{tool_name}' is not in the read-only allowlist."
+                reason=(
+                    f"Tool '{server.value}:{tool_name}' is not permitted for read-only execution."
+                )
             )
 
         payload = dict(arguments or {})
