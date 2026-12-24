@@ -87,7 +87,7 @@ uv run pytest tests/unit/test_resilience.py tests/unit/test_mcp_registry.py
 
 ---
 
-## Phase 3 — Triage Agent, Dual Reports, Citation Grounding, Redaction & API
+## Phase 3 — Triage Agent, Dual Reports, Citation Grounding, Redaction & API *(Complete)*
 
 ### Objective
 Implement the read-only `pydantic-ai` investigation orchestrator producing both **Non-Technical** and **Technical** reports with verified code/log/DB citations, secret/PII redaction before output, token/cost/latency telemetry, and FastAPI endpoints for chat webhooks, manual investigations, and optional GitHub/Sentry webhooks.
