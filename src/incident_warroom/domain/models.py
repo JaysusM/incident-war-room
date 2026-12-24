@@ -209,3 +209,13 @@ class AuditEntry(BaseModel):
     event_type: NonBlankStr
     detail: dict[str, Any] = Field(default_factory=dict)
     recorded_at: UtcDatetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class PolicyDecision(BaseModel):
+    """Outcome of evaluating an action or actor against server-side policy."""
+
+    model_config = ConfigDict(frozen=True)
+
+    allowed: bool
+    requires_human_approval: bool
+    reason: str

@@ -2,10 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from enum import StrEnum
 from typing import Any, cast
-
-from pydantic import BaseModel, ConfigDict, Field
 
 from incident_warroom.domain.models import IncidentEvent, McpToolDescriptor
 from incident_warroom.mcp.errors import (
@@ -14,37 +11,12 @@ from incident_warroom.mcp.errors import (
     McpServerError,
     McpTimeoutError,
 )
-from incident_warroom.mcp.registry import McpServerName
-
-
-class FaultMode(StrEnum):
-    """Injectable upstream failure scenarios for resilience testing."""
-
-    NONE = "none"
-    TIMEOUT = "timeout"
-    RATE_LIMIT_429 = "rate_limit_429"
-    SERVER_ERROR_500 = "server_error_500"
-    MALFORMED_PAYLOAD = "malformed_payload"
-
-
-class FaultInjectionRule(BaseModel):
-    """Deterministic fault injection schedule for an offline fake MCP server."""
-
-    model_config = ConfigDict(frozen=True)
-
-    server: McpServerName
-    mode: FaultMode = FaultMode.NONE
-    fail_times: int | None = Field(default=None, ge=1)
-    delay_seconds: float = Field(default=0.0, ge=0.0)
-
-
-class RecordedToolCall(BaseModel):
-    """Recorded invocation against `OfflineFakeMcpServer.execute_tool`."""
-
-    model_config = ConfigDict(frozen=True)
-
-    tool_name: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
+from incident_warroom.mcp.schemas import (
+    FaultInjectionRule,
+    FaultMode,
+    McpServerName,
+    RecordedToolCall,
+)
 
 
 def _default_tools_for(server: McpServerName) -> list[McpToolDescriptor]:

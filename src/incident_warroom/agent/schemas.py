@@ -1,0 +1,65 @@
+"""Pydantic schemas for investigation agent drafts, results, and telemetry."""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from incident_warroom.domain.models import InvestigationReport
+
+
+class TriageTelemetry(BaseModel):
+    """Per-incident observability metrics covering LLM usage and MCP latencies."""
+
+    model_config = ConfigDict(frozen=True)
+
+    incident_id: str
+    model_name: str
+    latency_ms: float = Field(ge=0.0)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    estimated_cost_usd: float = Field(default=0.0, ge=0.0)
+    mcp_latencies_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class DraftCitation(BaseModel):
+    """Unverified citation emitted by the LLM before deterministic grounding."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str = Field(min_length=1)
+    identifier: str = Field(min_length=1)
+    url: str | None = None
+
+
+class DraftProposedPullRequest(BaseModel):
+    """Structured PR/MR proposal emitted by the LLM (never executed directly)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    target_server: Literal["github", "gitlab"] = "github"
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+    files: list[str] = Field(default_factory=list)
+    branch: str | None = None
+
+
+class AgentInvestigationDraft(BaseModel):
+    """Structured output contract returned by the read-only `pydantic-ai` agent."""
+
+    model_config = ConfigDict(frozen=True)
+
+    root_cause_summary: str = Field(min_length=1)
+    non_technical_summary: str = Field(min_length=1)
+    technical_report: str = Field(min_length=1)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    citations: list[DraftCitation] = Field(default_factory=list[DraftCitation])
+    proposed_pr: DraftProposedPullRequest | None = None
+
+
+class TriageResult(BaseModel):
+    """Combined structured investigation report and observability metrics for a run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    report: InvestigationReport
+    telemetry: TriageTelemetry

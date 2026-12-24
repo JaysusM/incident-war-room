@@ -3,47 +3,11 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from enum import StrEnum
-
-from pydantic import BaseModel, ConfigDict, Field
 
 from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import McpServerHealth
 from incident_warroom.mcp.errors import McpTimeoutError, is_retryable_error
-
-
-class CutoffState(StrEnum):
-    """Failure cutoff state machine states (closed -> open cooldown -> half-open probe)."""
-
-    CLOSED = "closed"
-    OPEN = "open"
-    HALF_OPEN = "half_open"
-
-
-class ResilienceConfig(BaseModel):
-    """Per-server timeout, retry, and failure cutoff cooldown configuration."""
-
-    model_config = ConfigDict(frozen=True)
-
-    timeout_seconds: float = Field(default=5.0, gt=0.0)
-    max_retries: int = Field(default=2, ge=0)
-    failure_threshold: int = Field(default=3, ge=1)
-    reset_timeout_seconds: float = Field(default=30.0, gt=0.0)
-    base_backoff_seconds: float = Field(default=0.01, ge=0.0)
-
-
-@dataclass(frozen=True, slots=True)
-class McpCallResult[T]:
-    """Structured outcome of a resilience-wrapped MCP server call."""
-
-    server: str
-    ok: bool
-    data: T | None
-    health: McpServerHealth
-    error: str | None = None
-    latency_ms: float = 0.0
-    attempts: int = 0
+from incident_warroom.mcp.schemas import CutoffState, McpCallResult, ResilienceConfig
 
 
 class FailureCutoff:

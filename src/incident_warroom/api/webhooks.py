@@ -3,53 +3,10 @@
 import hashlib
 import hmac
 import uuid
-from typing import Any, Literal, cast
+from typing import Any, cast
 
-from pydantic import BaseModel, ConfigDict, Field
-
-from incident_warroom.domain.models import (
-    InboundMessage,
-    IncidentEvent,
-    IncidentSource,
-    NonBlankStr,
-)
-
-
-class ManualInvestigationRequest(BaseModel):
-    """Direct API request triggering a read-only bug investigation."""
-
-    model_config = ConfigDict(frozen=True)
-
-    event_id: str | None = None
-    title: NonBlankStr
-    summary: str = ""
-    service: NonBlankStr
-    repository: str | None = None
-    requested_by: str | None = None
-
-
-class ChatWebhookRequest(BaseModel):
-    """Generic inbound chat webhook payload (Slack, Teams, Mattermost, internal portal)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    message_id: NonBlankStr
-    channel_id: NonBlankStr
-    sender: NonBlankStr
-    text: NonBlankStr
-    service: str = "general"
-    repository: str | None = None
-
-
-class ActionDecisionRequest(BaseModel):
-    """HTTP approval or dismissal decision routed into `ApprovalGateService`."""
-
-    model_config = ConfigDict(frozen=True)
-
-    actor: NonBlankStr
-    decision: Literal["approve", "dismiss"]
-    platform: str = Field(default="api", min_length=1)
-    callback_id: str | None = None
+from incident_warroom.api.schemas import ChatWebhookRequest, ManualInvestigationRequest
+from incident_warroom.domain.models import InboundMessage, IncidentEvent, IncidentSource
 
 
 def verify_hmac_sha256(

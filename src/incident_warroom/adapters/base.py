@@ -3,7 +3,7 @@
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Protocol
 
-from incident_warroom.agent.telemetry import TriageTelemetry
+from incident_warroom.agent.schemas import TriageTelemetry
 from incident_warroom.domain.models import (
     ApprovalCallback,
     InboundMessage,

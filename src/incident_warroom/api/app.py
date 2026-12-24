@@ -5,19 +5,22 @@ import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 from fastapi import FastAPI, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field
 
 from incident_warroom import __version__
 from incident_warroom.adapters.base import ChatAdapter
-from incident_warroom.agent.telemetry import TelemetryTracker, TriageTelemetry
+from incident_warroom.agent.telemetry import TelemetryTracker
 from incident_warroom.agent.triage import TriageOrchestrator
-from incident_warroom.api.webhooks import (
+from incident_warroom.api.schemas import (
     ActionDecisionRequest,
     ChatWebhookRequest,
+    HealthResponse,
+    InvestigationResponse,
     ManualInvestigationRequest,
+)
+from incident_warroom.api.webhooks import (
     normalize_chat_webhook,
     normalize_github_webhook,
     normalize_manual_investigation,
@@ -33,43 +36,14 @@ from incident_warroom.domain.errors import (
     ProtectedPathError,
     UnauthorizedApproverError,
 )
-from incident_warroom.domain.models import (
-    ApprovalCallback,
-    IncidentEvent,
-    InvestigationReport,
-    McpServerHealth,
-    ProposedAction,
-)
+from incident_warroom.domain.models import ApprovalCallback, IncidentEvent, ProposedAction
 from incident_warroom.domain.policy import AccessPolicy
 from incident_warroom.mcp.clients import LiveMcpClient
 from incident_warroom.mcp.errors import McpToolDiscoveryError
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
-from incident_warroom.mcp.registry import McpProvider, McpRegistry, McpServerName
-from incident_warroom.mcp.resilience import ResilienceConfig
+from incident_warroom.mcp.registry import McpRegistry
+from incident_warroom.mcp.schemas import McpProvider, McpServerName, ResilienceConfig
 from incident_warroom.storage.store import SqliteApprovalStore
-
-
-class HealthResponse(BaseModel):
-    """Liveness response payload for `GET /health`."""
-
-    model_config = ConfigDict(frozen=True)
-
-    status: Literal["ok"]
-    service: str
-    version: str
-    mode: RuntimeMode
-
-
-class InvestigationResponse(BaseModel):
-    """Structured response returned after running an investigation pipeline."""
-
-    model_config = ConfigDict(frozen=True)
-
-    incident_id: str
-    report: InvestigationReport
-    server_health: dict[str, McpServerHealth] = Field(default_factory=dict)
-    pending_action_ids: list[str] = Field(default_factory=list)
-    telemetry: TriageTelemetry
 
 
 @dataclass

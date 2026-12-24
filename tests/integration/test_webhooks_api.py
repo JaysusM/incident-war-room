@@ -12,7 +12,7 @@ from pydantic import SecretStr
 from incident_warroom.api.app import build_default_container, create_app
 from incident_warroom.config import RuntimeMode, Settings
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
-from incident_warroom.mcp.registry import McpServerName
+from incident_warroom.mcp.schemas import McpServerName
 
 
 def _sign(body: bytes, secret: str, *, prefix: str = "") -> str:

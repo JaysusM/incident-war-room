@@ -4,7 +4,7 @@ import re
 from typing import Any, cast
 
 from incident_warroom.domain.models import Citation
-from incident_warroom.mcp.registry import AggregatedContext
+from incident_warroom.mcp.schemas import AggregatedContext
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _EMBEDDED_HEX_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)

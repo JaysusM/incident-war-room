@@ -19,7 +19,7 @@ from incident_warroom.mcp.errors import (
     McpToolDiscoveryError,
     McpUpstreamError,
 )
-from incident_warroom.mcp.registry import McpServerName
+from incident_warroom.mcp.schemas import McpServerName
 
 
 class LiveMcpClient:

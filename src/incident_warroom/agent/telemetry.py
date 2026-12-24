@@ -1,21 +1,8 @@
 """Latency, token usage, and estimated USD cost tracking."""
 
-from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import RunUsage
 
-
-class TriageTelemetry(BaseModel):
-    """Per-incident observability metrics covering LLM usage and MCP latencies."""
-
-    model_config = ConfigDict(frozen=True)
-
-    incident_id: str
-    model_name: str
-    latency_ms: float = Field(ge=0.0)
-    input_tokens: int = Field(default=0, ge=0)
-    output_tokens: int = Field(default=0, ge=0)
-    estimated_cost_usd: float = Field(default=0.0, ge=0.0)
-    mcp_latencies_ms: dict[str, float] = Field(default_factory=dict)
+from incident_warroom.agent.schemas import TriageTelemetry
 
 
 class TelemetryTracker:

@@ -3,12 +3,12 @@
 import pytest
 from pydantic_ai.models.test import TestModel
 
-from incident_warroom.agent.triage import (
+from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
     DraftCitation,
     DraftProposedPullRequest,
-    TriageOrchestrator,
 )
+from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.domain.models import (
     ActionRisk,
     ApprovalStatus,
@@ -19,7 +19,8 @@ from incident_warroom.domain.models import (
 )
 from incident_warroom.mcp.errors import McpToolDiscoveryError
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
-from incident_warroom.mcp.registry import AggregatedContext, McpRegistry, McpServerName
+from incident_warroom.mcp.registry import McpRegistry
+from incident_warroom.mcp.schemas import AggregatedContext, McpServerName
 
 
 def _make_event(event_id: str = "inc-50", summary: str = "Checkout 500 error") -> IncidentEvent:

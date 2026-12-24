@@ -2,7 +2,7 @@
 
 from incident_warroom.agent.citations import CitationVerifier
 from incident_warroom.domain.models import Citation
-from incident_warroom.mcp.registry import AggregatedContext
+from incident_warroom.mcp.schemas import AggregatedContext
 
 
 def test_citation_verifier_grounds_shas_paths_ids_and_views() -> None:

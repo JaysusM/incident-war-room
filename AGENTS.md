@@ -11,6 +11,7 @@ Prefer explicit, self-explanatory names over cryptic acronyms or jargon:
 - Spell out **`Human-in-the-Loop`** in docs, diagrams, comments, and field names (`requires_human_approval`) instead of `HITL`.
 - Keep roadmap/phase references out of source code (`src/` and `tests/`); track delivery phases only in `PLAN.md` and `AGENTS.md`.
 - Keep custom exception hierarchies in dedicated `errors.py` modules per package (e.g., `domain/errors.py`, `mcp/errors.py`) rather than inline in logic files.
+- Keep Pydantic DTOs, request/response models, enums, and protocols in dedicated `schemas.py` modules per package (`api/schemas.py`, `agent/schemas.py`, `mcp/schemas.py`)—or `domain/models.py` for core domain entities—rather than inline in logic files.
 
 ## 2. Hard Security Boundaries (Never Bypass)
 

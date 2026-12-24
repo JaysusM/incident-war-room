@@ -3,10 +3,7 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from enum import StrEnum
-from typing import Any, Final, Protocol
-
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any
 
 from incident_warroom.domain.errors import ActionNotPermittedError
 from incident_warroom.domain.guards import validate_readonly_sql
@@ -20,77 +17,16 @@ from incident_warroom.domain.models import (
 )
 from incident_warroom.domain.policy import AccessPolicy
 from incident_warroom.mcp.errors import McpServerError, McpToolDiscoveryError
-from incident_warroom.mcp.resilience import (
-    FailureCutoff,
+from incident_warroom.mcp.resilience import FailureCutoff, execute_with_resilience
+from incident_warroom.mcp.schemas import (
+    OPTIONAL_MCP_SERVERS,
+    AggregatedContext,
+    DiscoveredToolset,
     McpCallResult,
+    McpProvider,
+    McpServerName,
     ResilienceConfig,
-    execute_with_resilience,
 )
-
-
-class McpServerName(StrEnum):
-    """Supported external MCP server identifiers (VCS, optional logs/trackers, optional DB)."""
-
-    GITHUB = "github"
-    GITLAB = "gitlab"
-    SERVER_LOGS = "server_logs"
-    SENTRY = "sentry"
-    LINEAR = "linear"
-    DATABASE = "database"
-
-
-OPTIONAL_MCP_SERVERS: Final[tuple[McpServerName, ...]] = (
-    McpServerName.SERVER_LOGS,
-    McpServerName.SENTRY,
-    McpServerName.LINEAR,
-    McpServerName.DATABASE,
-)
-
-
-class McpProvider(Protocol):
-    """Protocol implemented by both live MCP clients and offline fake MCP servers."""
-
-    @property
-    def server_name(self) -> McpServerName:
-        """Return the canonical MCP server identifier."""
-        ...
-
-    async def list_tools(self) -> list[McpToolDescriptor]:
-        """Discover tools advertised by this MCP server via `tools/list`."""
-        ...
-
-    async def fetch_context(self, event: IncidentEvent) -> dict[str, Any]:
-        """Execute read-only evidence collection for the given incident event."""
-        ...
-
-    async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Execute a named MCP tool call after policy and Human-in-the-Loop verification."""
-        ...
-
-
-class DiscoveredToolset(BaseModel):
-    """Verified read-only tools discovered dynamically across configured MCP servers."""
-
-    model_config = ConfigDict(frozen=True)
-
-    readonly_tools: list[McpToolDescriptor] = Field(default_factory=list[McpToolDescriptor])
-    blocked_write_tools: list[str] = Field(default_factory=list)
-    server_health: dict[str, McpServerHealth] = Field(default_factory=dict)
-    degraded_servers: list[str] = Field(default_factory=list)
-    skipped_servers: list[str] = Field(default_factory=list)
-
-
-class AggregatedContext(BaseModel):
-    """Combined read-only context gathered concurrently from all configured MCP servers."""
-
-    model_config = ConfigDict(frozen=True)
-
-    incident_id: str
-    evidence: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    server_health: dict[str, McpServerHealth] = Field(default_factory=dict)
-    degraded_servers: list[str] = Field(default_factory=list)
-    skipped_servers: list[str] = Field(default_factory=list)
-    latencies_ms: dict[str, float] = Field(default_factory=dict)
 
 
 class McpRegistry:

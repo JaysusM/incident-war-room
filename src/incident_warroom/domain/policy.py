@@ -4,8 +4,6 @@ import re
 from collections.abc import Iterable
 from typing import Final
 
-from pydantic import BaseModel, ConfigDict
-
 from incident_warroom.domain.errors import (
     ActionNotFoundError,
     ActionNotPermittedError,
@@ -21,7 +19,12 @@ from incident_warroom.domain.guards import (
     validate_pr_paths,
     validate_readonly_sql,
 )
-from incident_warroom.domain.models import ActionRisk, McpToolDescriptor, ProposedAction
+from incident_warroom.domain.models import (
+    ActionRisk,
+    McpToolDescriptor,
+    PolicyDecision,
+    ProposedAction,
+)
 
 # Safe read-only tool-name prefixes used ONLY as fallback when a legacy MCP server
 # omits `ToolAnnotations.read_only_hint` (`None`).
@@ -92,16 +95,6 @@ def _matches_safe_readonly_name(tool_name: str) -> bool:
     scrubbed = _SAFE_NOUN_PHRASES.sub("mr", normalized)
     tokens = {tok for tok in _TOKEN_SPLIT.split(scrubbed) if tok}
     return tokens.isdisjoint(MUTATING_TOOL_TOKENS)
-
-
-class PolicyDecision(BaseModel):
-    """Outcome of evaluating an action or actor against server-side policy."""
-
-    model_config = ConfigDict(frozen=True)
-
-    allowed: bool
-    requires_human_approval: bool
-    reason: str
 
 
 class AccessPolicy:

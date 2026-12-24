@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 
 from incident_warroom.adapters.base import ApprovalCallback, ApprovalHandler, MessageHandler
-from incident_warroom.agent.telemetry import TriageTelemetry
+from incident_warroom.agent.schemas import TriageTelemetry
 from incident_warroom.domain.models import InvestigationReport, McpServerHealth, ProposedAction
 
 

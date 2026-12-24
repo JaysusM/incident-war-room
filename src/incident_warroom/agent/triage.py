@@ -3,16 +3,19 @@
 import json
 import time
 import uuid
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 from pydantic_ai.models.test import TestModel
 
 from incident_warroom.agent.citations import CitationVerifier
 from incident_warroom.agent.redaction import RedactionFilter
-from incident_warroom.agent.telemetry import TelemetryTracker, TriageTelemetry
+from incident_warroom.agent.schemas import (
+    AgentInvestigationDraft,
+    DraftProposedPullRequest,
+    TriageResult,
+)
+from incident_warroom.agent.telemetry import TelemetryTracker
 from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import (
     ActionRisk,
@@ -24,7 +27,8 @@ from incident_warroom.domain.models import (
     build_idempotency_key,
 )
 from incident_warroom.domain.policy import AccessPolicy
-from incident_warroom.mcp.registry import AggregatedContext, McpRegistry
+from incident_warroom.mcp.registry import McpRegistry
+from incident_warroom.mcp.schemas import AggregatedContext
 
 _SYSTEM_INSTRUCTIONS = (
     "You are an internal read-only bug investigation assistant. "
@@ -36,50 +40,6 @@ _SYSTEM_INSTRUCTIONS = (
     "CI/CD, container, infrastructure, or secret files (.gitlab-ci.yml, .github/workflows/*, "
     "Dockerfile*, *.tf, k8s/*, .env*)."
 )
-
-
-class DraftCitation(BaseModel):
-    """Unverified citation emitted by the LLM before deterministic grounding."""
-
-    model_config = ConfigDict(frozen=True)
-
-    source: str = Field(min_length=1)
-    identifier: str = Field(min_length=1)
-    url: str | None = None
-
-
-class DraftProposedPullRequest(BaseModel):
-    """Structured PR/MR proposal emitted by the LLM (never executed directly)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    target_server: Literal["github", "gitlab"] = "github"
-    title: str = Field(min_length=1)
-    description: str = Field(min_length=1)
-    files: list[str] = Field(default_factory=list)
-    branch: str | None = None
-
-
-class AgentInvestigationDraft(BaseModel):
-    """Structured output contract returned by the read-only `pydantic-ai` agent."""
-
-    model_config = ConfigDict(frozen=True)
-
-    root_cause_summary: str = Field(min_length=1)
-    non_technical_summary: str = Field(min_length=1)
-    technical_report: str = Field(min_length=1)
-    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
-    citations: list[DraftCitation] = Field(default_factory=list[DraftCitation])
-    proposed_pr: DraftProposedPullRequest | None = None
-
-
-class TriageResult(BaseModel):
-    """Combined structured investigation report and observability metrics for a run."""
-
-    model_config = ConfigDict(frozen=True)
-
-    report: InvestigationReport
-    telemetry: TriageTelemetry
 
 
 def build_investigation_prompt(event: IncidentEvent, context: AggregatedContext) -> str:
@@ -280,14 +240,3 @@ class TriageOrchestrator:
             idempotency_key=idempotency_key,
             status=ApprovalStatus.PENDING,
         )
-
-
-__all__ = [
-    "AgentInvestigationDraft",
-    "CitationVerifier",
-    "DraftCitation",
-    "DraftProposedPullRequest",
-    "TriageOrchestrator",
-    "TriageResult",
-    "build_investigation_prompt",
-]

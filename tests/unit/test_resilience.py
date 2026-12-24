@@ -13,12 +13,8 @@ from incident_warroom.mcp.errors import (
     McpServerError,
     McpTimeoutError,
 )
-from incident_warroom.mcp.resilience import (
-    CutoffState,
-    FailureCutoff,
-    ResilienceConfig,
-    execute_with_resilience,
-)
+from incident_warroom.mcp.resilience import FailureCutoff, execute_with_resilience
+from incident_warroom.mcp.schemas import CutoffState, ResilienceConfig
 
 
 async def test_transient_429_and_500_succeed_on_retry_with_backoff() -> None:
