@@ -6,6 +6,7 @@ from incident_warroom.adapters.base import (
     ChatAdapter,
     InboundMessage,
     MessageHandler,
+    ProgressReporter,
 )
 from incident_warroom.adapters.discord_adapter import DiscordAdapter
 from incident_warroom.adapters.formatting import (
@@ -17,6 +18,7 @@ from incident_warroom.adapters.formatting import (
     format_action_status,
     format_citations,
     format_health_badges,
+    format_progress_message,
     format_report,
     format_telemetry_footer,
     truncate_text,
@@ -36,6 +38,7 @@ __all__ = [
     "InboundMessage",
     "MemoryAdapter",
     "MessageHandler",
+    "ProgressReporter",
     "PublishedMessage",
     "TelegramAdapter",
     "WebhookAdapter",
@@ -46,6 +49,7 @@ __all__ = [
     "format_action_status",
     "format_citations",
     "format_health_badges",
+    "format_progress_message",
     "format_report",
     "format_telemetry_footer",
     "truncate_text",

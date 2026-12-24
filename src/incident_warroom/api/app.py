@@ -1,6 +1,7 @@
 """FastAPI application factory, dependency wiring, and investigation/webhook endpoints."""
 
 import json
+import logging
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -60,6 +61,25 @@ from incident_warroom.mcp.schemas import (
     ResilienceConfig,
 )
 from incident_warroom.storage.store import SqliteApprovalStore
+
+logger = logging.getLogger(__name__)
+
+
+def _configure_logging(level_name: str) -> None:
+    """Attach a concise console handler to the `incident_warroom` logger if not already set."""
+    pkg_logger = logging.getLogger("incident_warroom")
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    pkg_logger.setLevel(level)
+    if not pkg_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter(
+                fmt="%(asctime)s %(levelname)-5s [%(name)s] %(message)s",
+                datefmt="%H:%M:%S",
+            )
+        )
+        pkg_logger.addHandler(handler)
+        pkg_logger.propagate = False
 
 
 def _inbound_message_to_event(message: InboundMessage) -> IncidentEvent:
@@ -152,11 +172,19 @@ class AppContainer:
         self.bind_adapter_handlers()
         for adapter in self.all_adapters:
             await adapter.start()
+        adapter_names = [a.platform for a in self.all_adapters] or ["none"]
+        logger.info(
+            "Incident Warroom ready (mode=%s, model=%s, adapters=%s)",
+            self.settings.warroom_mode.value,
+            self.settings.llm_model,
+            ", ".join(adapter_names),
+        )
 
     async def shutdown(self) -> None:
         """Gracefully stop all configured ChatOps adapters."""
         for adapter in self.all_adapters:
             await adapter.stop()
+        logger.info("Incident Warroom stopped.")
 
     async def handle_inbound_message(
         self,
@@ -177,7 +205,19 @@ class AppContainer:
     ) -> ProposedAction:
         """Route an approval decision through `ApprovalGateService` and update tracked messages."""
         await self.ensure_initialized()
+        logger.info(
+            "Approval decision received: action=%s actor=%s decision=%s platform=%s",
+            callback.action_id,
+            callback.actor,
+            callback.decision,
+            callback.platform,
+        )
         resolved = await self.approval_gate.handle_callback(callback)
+        logger.info(
+            "Approval resolved: action=%s status=%s",
+            resolved.action_id,
+            resolved.status.value,
+        )
         tracked = self._action_messages.get(resolved.action_id, [])
         for adapter, message_id in tracked:
             if adapter is not skip_adapter:
@@ -192,26 +232,90 @@ class AppContainer:
     ) -> InvestigationResponse:
         """Execute read-only MCP investigation -> enqueue pending PRs -> publish report."""
         await self.ensure_initialized()
-        if self.settings.warroom_mode is RuntimeMode.LIVE:
-            result = await self.orchestrator.investigate_with_discovery(event, self.registry)
-            server_health: dict[str, McpServerHealth] = dict(result.server_health)
-        else:
-            context = await self.registry.gather_incident_context(event)
-            result = await self.orchestrator.triage(event, context)
-            server_health = dict(context.server_health)
+        logger.info(
+            "[%s] 10%% - Starting investigation (source=%s, title=%r)",
+            event.event_id,
+            event.source.value,
+            event.title,
+        )
+
+        recipients = [target_adapter] if target_adapter is not None else self.all_adapters
+        progress_messages: dict[ChatAdapter, str] = {}
+        for adapter in recipients:
+            if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
+                try:
+                    progress_messages[adapter] = await adapter.start_progress_message(event.title)
+                except Exception:
+                    logger.debug(
+                        "[%s] Could not send initial progress message on %s",
+                        event.event_id,
+                        adapter.platform,
+                    )
+
+        async def _report_progress(percent: int, stage: str) -> None:
+            logger.info("[%s] %d%% - %s", event.event_id, percent, stage)
+            for adapter, msg_id in progress_messages.items():
+                if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
+                    await adapter.update_progress_message(
+                        msg_id,
+                        percent,
+                        stage,
+                        title=event.title,
+                    )
+
+        try:
+            if self.settings.warroom_mode is RuntimeMode.LIVE:
+                result = await self.orchestrator.investigate_with_discovery(
+                    event,
+                    self.registry,
+                    on_progress=_report_progress,
+                )
+                server_health: dict[str, McpServerHealth] = dict(result.server_health)
+            else:
+                await _report_progress(35, "Gathering offline read-only MCP context...")
+                context = await self.registry.gather_incident_context(event)
+                await _report_progress(75, "Running offline triage...")
+                result = await self.orchestrator.triage(event, context)
+                server_health = dict(context.server_health)
+        except Exception as exc:
+            logger.error("[%s] Investigation failed: %s", event.event_id, exc)
+            for adapter, msg_id in progress_messages.items():
+                if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
+                    await adapter.fail_progress_message(msg_id, str(exc))
+            if progress_messages:
+                exc.add_note("progress_notified")
+            raise
 
         pending_ids: list[str] = []
         for action in result.report.proposed_actions:
             persisted = await self.approval_gate.propose_action(action)
             pending_ids.append(persisted.action_id)
 
-        recipients = [target_adapter] if target_adapter is not None else self.all_adapters
+        logger.info(
+            "[%s] 100%% - Completed in %.0fms (%d in / %d out, $%.4f, %d proposed action(s))",
+            event.event_id,
+            result.telemetry.latency_ms,
+            result.telemetry.input_tokens,
+            result.telemetry.output_tokens,
+            result.telemetry.estimated_cost_usd,
+            len(pending_ids),
+        )
+
         for adapter in recipients:
-            message_id = await adapter.post_report(
-                result.report,
-                server_health=server_health,
-                telemetry=result.telemetry,
-            )
+            replace_id = progress_messages.get(adapter)
+            if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
+                message_id = await adapter.post_report(
+                    result.report,
+                    server_health=server_health,
+                    telemetry=result.telemetry,
+                    replace_message_id=replace_id,
+                )
+            else:
+                message_id = await adapter.post_report(
+                    result.report,
+                    server_health=server_health,
+                    telemetry=result.telemetry,
+                )
             for action_id in pending_ids:
                 self._action_messages.setdefault(action_id, []).append((adapter, message_id))
 
@@ -442,6 +546,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the `incident-warroom` FastAPI application."""
     resolved_settings = settings or (container.settings if container else get_settings())
+    _configure_logging(resolved_settings.log_level)
     resolved_container = container or build_default_container(resolved_settings)
 
     @asynccontextmanager

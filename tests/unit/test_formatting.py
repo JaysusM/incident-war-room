@@ -11,6 +11,7 @@ from incident_warroom.adapters.formatting import (
     encode_telegram_callback,
     format_action_status,
     format_health_badges,
+    format_progress_message,
     format_report,
     truncate_text,
 )
@@ -142,3 +143,14 @@ def test_truncation_and_callback_encoding_enforce_platform_limits() -> None:
         encode_discord_custom_id("approve", "a" * 100)
     with pytest.raises(ValueError, match="Invalid Discord"):
         decode_discord_custom_id("invalid")
+
+
+def test_format_progress_message_renders_clamped_bar_and_stage() -> None:
+    """Renders a 10-block progress bar clamped to [0, 100] with optional title."""
+    msg = format_progress_message(40, "Reading github: get_file_contents...", title="Checkout 500")
+    assert "Investigating: Checkout 500" in msg
+    assert "[████░░░░░░] 40%" in msg
+    assert "Reading github: get_file_contents..." in msg
+
+    assert "[░░░░░░░░░░] 0%" in format_progress_message(-10, "Starting")
+    assert "[██████████] 100%" in format_progress_message(150, "Done")

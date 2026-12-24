@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -15,6 +16,7 @@ from incident_warroom.adapters.formatting import (
     decode_discord_custom_id,
     encode_discord_custom_id,
     format_action_status,
+    format_progress_message,
     format_report,
     truncate_text,
 )
@@ -54,6 +56,7 @@ class DiscordAdapter:
         self._client: Any | None = client
         self._enable_gateway = (client is None) if enable_gateway is None else enable_gateway
         self._gateway_task: asyncio.Task[None] | None = None
+        self._last_progress_edit: dict[str, tuple[float, str]] = {}
 
     def set_handlers(
         self,
@@ -173,17 +176,67 @@ class DiscordAdapter:
         )
         return await self._on_approval(callback)
 
+    async def start_progress_message(self, title: str) -> str:
+        """Send an initial in-place progress message and return its Discord message ID."""
+        channel = await self._resolve_channel()
+        text = format_progress_message(10, "Starting investigation...", title=title)
+        sent: Any = await channel.send(content=text)
+        msg_id = str(sent.id)
+        self._last_progress_edit[msg_id] = (time.monotonic(), text)
+        return msg_id
+
+    async def update_progress_message(
+        self,
+        message_id: str,
+        percent: int,
+        stage: str,
+        *,
+        title: str | None = None,
+    ) -> None:
+        """Edit an active Discord progress message in place."""
+        text = format_progress_message(percent, stage, title=title)
+        now = time.monotonic()
+        last = self._last_progress_edit.get(message_id)
+        if last is not None:
+            last_ts, last_text = last
+            if last_text == text:
+                return
+            if percent < 90 and (now - last_ts) < 0.4:
+                return
+        self._last_progress_edit[message_id] = (now, text)
+        with contextlib.suppress(Exception):
+            channel = await self._resolve_channel()
+            message: Any = await channel.fetch_message(int(message_id))
+            await message.edit(content=text)
+
+    async def fail_progress_message(self, message_id: str, error: str) -> None:
+        """Replace an active Discord progress message with a concise error notice."""
+        self._last_progress_edit.pop(message_id, None)
+        with contextlib.suppress(Exception):
+            channel = await self._resolve_channel()
+            message: Any = await channel.fetch_message(int(message_id))
+            await message.edit(content=f"Investigation could not complete: {error}", view=None)
+
     async def post_report(
         self,
         report: InvestigationReport,
         *,
         server_health: Mapping[str, McpServerHealth],
         telemetry: TriageTelemetry,
+        replace_message_id: str | None = None,
     ) -> str:
-        """Send an embed with health badges, cost summary, and approval buttons."""
+        """Send (or replace a progress message with) an embed and approval buttons."""
         channel = await self._resolve_channel()
         embed = self.build_embed(report, server_health=server_health, telemetry=telemetry)
         view = self.build_action_view(report)
+        if replace_message_id is not None:
+            self._last_progress_edit.pop(replace_message_id, None)
+            try:
+                message: Any = await channel.fetch_message(int(replace_message_id))
+                await message.edit(content=None, embed=embed, view=view)
+                return replace_message_id
+            except Exception:
+                logger.debug("Falling back to new Discord message after edit failure.")
         sent: Any = await channel.send(embed=embed, view=view)
         return str(sent.id)
 
@@ -212,7 +265,8 @@ class DiscordAdapter:
                 )
             except Exception as exc:
                 logger.exception("Discord investigation failed for message %s", message.id)
-                await message.channel.send(f"Investigation could not complete: {exc}")
+                if "progress_notified" not in getattr(exc, "__notes__", ()):
+                    await message.channel.send(f"Investigation could not complete: {exc}")
 
         @client.event
         async def on_interaction(interaction: discord.Interaction) -> None:

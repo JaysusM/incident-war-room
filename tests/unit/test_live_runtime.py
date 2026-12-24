@@ -201,7 +201,21 @@ async def test_agent_readonly_mcp_tool_loop_grounds_citations_and_blocks_sql_wri
         repository="acme/checkout",
     )
 
-    result = await orchestrator.investigate_with_discovery(event, registry)
+    progress_updates: list[tuple[int, str]] = []
+
+    async def _capture_progress(percent: int, stage: str) -> None:
+        progress_updates.append((percent, stage))
+
+    result = await orchestrator.investigate_with_discovery(
+        event,
+        registry,
+        on_progress=_capture_progress,
+    )
+
+    assert progress_updates[0][0] == 15
+    assert any(p == 35 for p, _ in progress_updates)
+    assert any("Reading github: get_file" in stage for _, stage in progress_updates)
+    assert progress_updates[-1][0] == 90
 
     # Write tool was NEVER exposed to the LLM
     assert "github__get_file" in seen_tool_names
@@ -340,3 +354,51 @@ async def test_fastapi_lifespan_starts_stops_adapters_and_updates_tracked_messag
         assert published.status_updates[-1].status is ApprovalStatus.EXECUTED
 
     assert memory.started is False
+
+
+async def test_telegram_in_place_progress_edits_and_replaces_with_final_report(
+    tmp_path: Path,
+) -> None:
+    """`AppContainer` posts a Telegram progress bar, edits it in place, and replaces with report."""
+
+    class _FakeSent:
+        def __init__(self, message_id: int) -> None:
+            self.message_id = message_id
+
+    class _FakeBot:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []
+            self.edits: list[dict[str, Any]] = []
+
+        async def send_message(self, **kwargs: Any) -> _FakeSent:
+            self.sent.append(kwargs)
+            return _FakeSent(message_id=700 + len(self.sent))
+
+        async def edit_message_text(self, **kwargs: Any) -> None:
+            self.edits.append(kwargs)
+
+    fake_bot = _FakeBot()
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "progress.db",
+        authorized_approvers="telegram:1",
+    )
+    container = build_default_container(settings)
+    telegram = TelegramAdapter(bot_token="123:stub", chat_id=1, bot=fake_bot)
+    container.adapters.append(telegram)
+    container.bind_adapter_handlers()
+
+    await telegram.handle_inbound_message(
+        message_id="m-progress",
+        chat_id="1",
+        user_id=1,
+        text="Checkout 500 in acme/checkout",
+    )
+
+    # Exactly 1 message sent initially (progress bar), then replaced in place with final report
+    assert len(fake_bot.sent) == 1
+    assert "[█░░░░░░░░░] 10%" in fake_bot.sent[0]["text"]
+    assert len(fake_bot.edits) >= 1
+    assert fake_bot.edits[-1]["message_id"] == 701
+    assert "Non-Technical Summary:" in fake_bot.edits[-1]["text"]
+    assert fake_bot.edits[-1]["reply_markup"] is not None

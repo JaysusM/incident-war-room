@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -21,6 +22,7 @@ from incident_warroom.adapters.formatting import (
     decode_telegram_callback,
     encode_telegram_callback,
     format_action_status,
+    format_progress_message,
     format_report,
 )
 from incident_warroom.agent.schemas import TriageTelemetry
@@ -74,6 +76,7 @@ class TelegramAdapter:
         self._enable_polling = (bot is None) if enable_polling is None else enable_polling
         self._dispatcher: Any | None = None
         self._polling_task: asyncio.Task[None] | None = None
+        self._last_progress_edit: dict[str, tuple[float, str]] = {}
 
     def set_handlers(
         self,
@@ -167,17 +170,76 @@ class TelegramAdapter:
         )
         return await self._on_approval(callback)
 
+    async def start_progress_message(self, title: str) -> str:
+        """Send an initial in-place progress message and return its Telegram message ID."""
+        bot = self._ensure_bot()
+        text = format_progress_message(10, "Starting investigation...", title=title)
+        sent: Any = await bot.send_message(chat_id=self._chat_id, text=text)
+        msg_id = str(sent.message_id)
+        self._last_progress_edit[msg_id] = (time.monotonic(), text)
+        return msg_id
+
+    async def update_progress_message(
+        self,
+        message_id: str,
+        percent: int,
+        stage: str,
+        *,
+        title: str | None = None,
+    ) -> None:
+        """Edit an active progress message in place with light rate-limit throttling."""
+        text = format_progress_message(percent, stage, title=title)
+        now = time.monotonic()
+        last = self._last_progress_edit.get(message_id)
+        if last is not None:
+            last_ts, last_text = last
+            if last_text == text:
+                return
+            if percent < 90 and (now - last_ts) < 0.4:
+                return
+        self._last_progress_edit[message_id] = (now, text)
+        with contextlib.suppress(Exception):
+            await self._ensure_bot().edit_message_text(
+                chat_id=self._chat_id,
+                message_id=int(message_id),
+                text=text,
+            )
+
+    async def fail_progress_message(self, message_id: str, error: str) -> None:
+        """Replace an active progress message with a concise failure notice."""
+        self._last_progress_edit.pop(message_id, None)
+        text = f"Investigation could not complete: {error}"
+        with contextlib.suppress(Exception):
+            await self._ensure_bot().edit_message_text(
+                chat_id=self._chat_id,
+                message_id=int(message_id),
+                text=text[:TELEGRAM_MESSAGE_LIMIT],
+            )
+
     async def post_report(
         self,
         report: InvestigationReport,
         *,
         server_health: Mapping[str, McpServerHealth],
         telemetry: TriageTelemetry,
+        replace_message_id: str | None = None,
     ) -> str:
-        """Send a formatted investigation report with inline keyboard buttons."""
+        """Send (or replace a progress message with) a formatted report and inline buttons."""
         bot = self._ensure_bot()
         text = self.build_message_text(report, server_health=server_health, telemetry=telemetry)
         markup = self.build_inline_keyboard(report)
+        if replace_message_id is not None:
+            self._last_progress_edit.pop(replace_message_id, None)
+            try:
+                await bot.edit_message_text(
+                    chat_id=self._chat_id,
+                    message_id=int(replace_message_id),
+                    text=text,
+                    reply_markup=markup,
+                )
+                return replace_message_id
+            except Exception:
+                logger.debug("Falling back to new Telegram message after edit failure.")
         sent: Any = await bot.send_message(
             chat_id=self._chat_id,
             text=text,
@@ -247,11 +309,12 @@ class TelegramAdapter:
                 )
             except Exception as exc:
                 logger.exception("Telegram investigation failed for message %s", message.message_id)
-                await self._ensure_bot().send_message(
-                    chat_id=self._chat_id,
-                    text=f"Investigation could not complete: {exc}",
-                    reply_to_message_id=message.message_id,
-                )
+                if "progress_notified" not in getattr(exc, "__notes__", ()):
+                    await self._ensure_bot().send_message(
+                        chat_id=self._chat_id,
+                        text=f"Investigation could not complete: {exc}",
+                        reply_to_message_id=message.message_id,
+                    )
 
         @dispatcher.callback_query()
         async def _on_telegram_callback(query: CallbackQuery) -> None:

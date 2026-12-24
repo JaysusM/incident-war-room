@@ -123,6 +123,15 @@ def format_report(
     )
 
 
+def format_progress_message(percent: int, stage: str, *, title: str | None = None) -> str:
+    """Render a compact ASCII progress bar for in-place chat status updates."""
+    clamped = max(0, min(100, percent))
+    filled = round(clamped / 10)
+    bar = "█" * filled + "░" * (10 - filled)
+    header = f"Investigating: {truncate_text(title, 80)}\n" if title else ""
+    return f"{header}[{bar}] {clamped}%\n{stage}"
+
+
 def encode_telegram_callback(decision: Literal["approve", "dismiss"], action_id: str) -> str:
     """Encode a Telegram inline-button callback within Telegram's 64-byte ceiling."""
     code = "a" if decision == "approve" else "d"

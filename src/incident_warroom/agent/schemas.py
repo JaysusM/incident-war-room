@@ -1,10 +1,13 @@
 """Pydantic schemas for investigation agent drafts, results, and telemetry."""
 
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from incident_warroom.domain.models import InvestigationReport, McpServerHealth
+
+type ProgressReporter = Callable[[int, str], Awaitable[None]]
 
 
 class TriageTelemetry(BaseModel):

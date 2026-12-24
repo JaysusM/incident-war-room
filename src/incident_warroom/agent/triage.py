@@ -1,6 +1,7 @@
 """Read-only `pydantic-ai` investigation orchestrator with citation grounding and redaction."""
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -17,6 +18,7 @@ from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
     DraftProposedPullRequest,
+    ProgressReporter,
     TriageResult,
 )
 from incident_warroom.agent.telemetry import TelemetryTracker
@@ -36,6 +38,7 @@ from incident_warroom.domain.policy import AccessPolicy
 from incident_warroom.mcp.registry import McpRegistry
 from incident_warroom.mcp.schemas import AggregatedContext, DiscoveredToolset, McpServerName
 
+logger = logging.getLogger(__name__)
 _TOOL_NAME_SAFE_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 _SYSTEM_INSTRUCTIONS = (
@@ -119,10 +122,12 @@ def build_readonly_toolset(
     evidence_sink: dict[str, list[dict[str, Any]]],
     health_sink: dict[str, McpServerHealth],
     latency_sink: dict[str, float],
+    on_progress: ProgressReporter | None = None,
 ) -> FunctionToolset[None]:
     """Build a `pydantic-ai` `FunctionToolset` containing strictly verified READ MCP tools."""
     toolset: FunctionToolset[None] = FunctionToolset()
     seen_names: set[str] = set()
+    call_counter = [0]
 
     for descriptor in discovered.readonly_tools:
         if registry.policy.classify_discovered_tool(descriptor) is not ActionRisk.READ:
@@ -145,6 +150,8 @@ def build_readonly_toolset(
             evidence_sink=evidence_sink,
             health_sink=health_sink,
             latency_sink=latency_sink,
+            on_progress=on_progress,
+            call_counter=call_counter,
         )
         toolset.add_tool(
             Tool.from_schema(
@@ -165,11 +172,22 @@ def _make_readonly_tool_caller(
     evidence_sink: dict[str, list[dict[str, Any]]],
     health_sink: dict[str, McpServerHealth],
     latency_sink: dict[str, float],
+    on_progress: ProgressReporter | None = None,
+    call_counter: list[int] | None = None,
 ) -> Callable[..., Awaitable[dict[str, Any]]]:
     async def _invoke(**kwargs: Any) -> dict[str, Any]:
+        if call_counter is not None:
+            call_counter[0] += 1
+            step_pct = min(85, 40 + call_counter[0] * 8)
+        else:
+            step_pct = 55
+        if on_progress is not None:
+            await on_progress(step_pct, f"Reading {server.value}: {tool_name}...")
+
         try:
             result = await registry.run_readonly_tool(server, tool_name, kwargs)
         except DomainPolicyError as exc:
+            logger.warning("Blocked read-only MCP tool %s:%s: %s", server.value, tool_name, exc)
             return {"error": f"Blocked by server policy: {exc}"}
 
         health_sink[result.server] = result.health
@@ -262,6 +280,7 @@ class TriageOrchestrator:
         registry: McpRegistry,
         *,
         enable_agent_tools: bool | None = None,
+        on_progress: ProgressReporter | None = None,
     ) -> TriageResult:
         """Discover read-only MCP tools (fail-fast if none), investigate, and ground citations.
 
@@ -271,7 +290,24 @@ class TriageOrchestrator:
         an offline `TestModel`, falls back to pre-gathered context unless
         `enable_agent_tools=True` is explicitly requested.
         """
+        if on_progress is not None:
+            await on_progress(15, "Discovering read-only MCP tools...")
         discovered = await registry.discover_readonly_tools(require_tools=True)
+        healthy_servers = [
+            name
+            for name, health in sorted(discovered.server_health.items())
+            if health is McpServerHealth.HEALTHY
+        ]
+        server_summary = ", ".join(healthy_servers) if healthy_servers else "configured MCPs"
+        if on_progress is not None:
+            await on_progress(
+                35,
+                (
+                    f"Connected to {server_summary} "
+                    f"({len(discovered.readonly_tools)} read-only tools). Analyzing incident..."
+                ),
+            )
+
         use_live_tools = (
             not isinstance(self._resolved_model, TestModel)
             if enable_agent_tools is None
@@ -290,6 +326,7 @@ class TriageOrchestrator:
             evidence_sink=evidence_sink,
             health_sink=health_sink,
             latency_sink=latency_sink,
+            on_progress=on_progress,
         )
 
         initial_context = AggregatedContext(
@@ -312,6 +349,12 @@ class TriageOrchestrator:
             usage_limits=UsageLimits(request_limit=self._max_tool_requests),
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+        if on_progress is not None:
+            await on_progress(
+                90,
+                "Verifying citations, redacting secrets, and preparing reports...",
+            )
 
         degraded_servers = sorted(
             {
