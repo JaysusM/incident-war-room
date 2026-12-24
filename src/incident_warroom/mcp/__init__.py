@@ -15,6 +15,7 @@ from incident_warroom.mcp.mocks import OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpRegistry
 from incident_warroom.mcp.resilience import FailureCutoff, execute_with_resilience
 from incident_warroom.mcp.schemas import (
+    OFFICIAL_MCP_URLS,
     OPTIONAL_MCP_SERVERS,
     AggregatedContext,
     CutoffState,
@@ -29,6 +30,7 @@ from incident_warroom.mcp.schemas import (
 )
 
 __all__ = [
+    "OFFICIAL_MCP_URLS",
     "OPTIONAL_MCP_SERVERS",
     "AggregatedContext",
     "BaseMcpClient",

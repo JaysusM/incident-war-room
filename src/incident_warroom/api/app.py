@@ -53,7 +53,12 @@ from incident_warroom.mcp.clients import LiveMcpClient, StdioMcpClient
 from incident_warroom.mcp.errors import McpToolDiscoveryError
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpRegistry
-from incident_warroom.mcp.schemas import McpProvider, McpServerName, ResilienceConfig
+from incident_warroom.mcp.schemas import (
+    OFFICIAL_MCP_URLS,
+    McpProvider,
+    McpServerName,
+    ResilienceConfig,
+)
 from incident_warroom.storage.store import SqliteApprovalStore
 
 
@@ -321,6 +326,14 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
                 server_name=server_name,
                 command_line=command.strip(),
                 env=child_env,
+                read_timeout_seconds=settings.mcp_timeout_seconds,
+                policy=policy,
+            )
+        elif token and server_name in OFFICIAL_MCP_URLS:
+            providers[server_name] = LiveMcpClient(
+                server_name=server_name,
+                url=OFFICIAL_MCP_URLS[server_name],
+                bearer_token=token,
                 read_timeout_seconds=settings.mcp_timeout_seconds,
                 policy=policy,
             )

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    openrouter_api_key: SecretStr | None = None
+    deepseek_api_key: SecretStr | None = None
 
     # Webhook signature secrets
     github_webhook_secret: SecretStr | None = None
@@ -121,6 +123,14 @@ class Settings(BaseSettings):
             if key:
                 os.environ.setdefault("GEMINI_API_KEY", key)
                 os.environ.setdefault("GOOGLE_API_KEY", key)
+        if self.openrouter_api_key is not None:
+            key = self.openrouter_api_key.get_secret_value().strip()
+            if key:
+                os.environ.setdefault("OPENROUTER_API_KEY", key)
+        if self.deepseek_api_key is not None:
+            key = self.deepseek_api_key.get_secret_value().strip()
+            if key:
+                os.environ.setdefault("DEEPSEEK_API_KEY", key)
 
 
 @lru_cache(maxsize=1)

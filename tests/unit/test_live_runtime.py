@@ -258,6 +258,41 @@ def test_build_default_container_live_wires_http_stdio_mcps_and_adapters(
     assert isinstance(providers[McpServerName.DATABASE], StdioMcpClient)
 
 
+def test_live_providers_default_to_official_mcp_urls_and_allow_self_hosted_overrides(
+    tmp_path: Path,
+) -> None:
+    """Token-only config defaults to official remote MCPs; custom URL/command overrides them."""
+    settings = Settings(
+        warroom_mode=RuntimeMode.LIVE,
+        database_path=tmp_path / "official.db",
+        llm_model="test",
+        github_token=SecretStr("ghp_default"),
+        gitlab_token=SecretStr("glpat_selfhosted"),
+        gitlab_mcp_url="https://gitlab.internal.corp/api/v4/mcp",
+        sentry_auth_token=SecretStr("sntrys_default"),
+        linear_api_key=SecretStr("lin_api_default"),
+    )
+
+    container = build_default_container(settings)
+    providers = container.registry._providers  # pyright: ignore[reportPrivateUsage]
+
+    github = providers[McpServerName.GITHUB]
+    gitlab = providers[McpServerName.GITLAB]
+    sentry = providers[McpServerName.SENTRY]
+    linear = providers[McpServerName.LINEAR]
+
+    assert isinstance(github, LiveMcpClient)
+    assert github.url == "https://api.githubcopilot.com/mcp/"
+    assert isinstance(gitlab, LiveMcpClient)
+    assert gitlab.url == "https://gitlab.internal.corp/api/v4/mcp"
+    assert isinstance(sentry, LiveMcpClient)
+    assert sentry.url == "https://mcp.sentry.dev/mcp"
+    assert isinstance(linear, LiveMcpClient)
+    assert linear.url == "https://mcp.linear.app/mcp/readonly"
+    assert McpServerName.DATABASE not in providers
+    assert McpServerName.SERVER_LOGS not in providers
+
+
 async def test_fastapi_lifespan_starts_stops_adapters_and_updates_tracked_messages(
     tmp_path: Path,
 ) -> None:

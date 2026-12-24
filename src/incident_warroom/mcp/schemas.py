@@ -31,6 +31,13 @@ OPTIONAL_MCP_SERVERS: Final[tuple[McpServerName, ...]] = (
     McpServerName.DATABASE,
 )
 
+OFFICIAL_MCP_URLS: Final[dict[McpServerName, str]] = {
+    McpServerName.GITHUB: "https://api.githubcopilot.com/mcp/",
+    McpServerName.GITLAB: "https://gitlab.com/api/v4/mcp",
+    McpServerName.SENTRY: "https://mcp.sentry.dev/mcp",
+    McpServerName.LINEAR: "https://mcp.linear.app/mcp/readonly",
+}
+
 
 class CutoffState(StrEnum):
     """Failure cutoff state machine states (closed -> open cooldown -> half-open probe)."""

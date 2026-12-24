@@ -325,9 +325,9 @@ Then check liveness at `GET http://127.0.0.1:8000/health` or open Swagger UI at 
 1. Copy `.env.example` to `.env` and set:
    - `WARROOM_MODE=live`
    - `AUTHORIZED_APPROVERS=telegram:<YOUR_TELEGRAM_USER_ID>` (or `discord:<YOUR_DISCORD_USER_ID>`)
-   - `LLM_MODEL` (e.g. `openai:gpt-4o`, `anthropic:claude-sonnet-4-5`, or `google:gemini-2.5-pro`) and its matching API key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
-   - At least one VCS MCP server via either Streamable HTTP (`GITHUB_MCP_URL` / `GITLAB_MCP_URL`) or a local `stdio` command (`GITHUB_MCP_COMMAND` / `GITLAB_MCP_COMMAND`) plus a fine-grained `GITHUB_TOKEN` / `GITLAB_TOKEN`
-   - Optional read-only MCPs (`SERVER_LOGS_MCP_*`, `SENTRY_MCP_*`, `LINEAR_MCP_*`, `DATABASE_MCP_*`)
+   - `LLM_MODEL` (e.g. `anthropic:claude-sonnet-4-5`, `openai:gpt-4o`, `google:gemini-2.5-pro`, `openrouter:...`, or `deepseek:...`) and its matching API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, or `DEEPSEEK_API_KEY`)
+   - A fine-grained `GITHUB_TOKEN` or `GITLAB_TOKEN` — this automatically uses the official hosted MCP (`https://api.githubcopilot.com/mcp/` or `https://gitlab.com/api/v4/mcp`). Override with `*_MCP_URL` for self-hosted instances (e.g. `https://gitlab.internal/api/v4/mcp`) or `*_MCP_COMMAND` for local `stdio` MCP servers.
+   - Optional read-only MCPs: `SENTRY_AUTH_TOKEN` (defaults to `https://mcp.sentry.dev/mcp`), `LINEAR_API_KEY` (defaults to `https://mcp.linear.app/mcp/readonly`), plus custom `SERVER_LOGS_MCP_*` and `DATABASE_MCP_*`
    - Your chat adapter credentials (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`, `DISCORD_BOT_TOKEN` + `DISCORD_CHANNEL_ID`, and/or `WEBHOOK_ADAPTER_OUTBOUND_URL`)
 2. Start the service — FastAPI's lifespan runs Alembic migrations and starts configured chat listeners automatically:
    ```bash
