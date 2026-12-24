@@ -7,7 +7,13 @@ from collections.abc import Mapping
 from typing import Any
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 from incident_warroom.adapters.base import ApprovalHandler, MessageHandler
 from incident_warroom.adapters.formatting import (
@@ -29,6 +35,20 @@ from incident_warroom.domain.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+WELCOME_MESSAGE = (
+    "Incident Warroom is ready. What bug or incident would you like me to investigate?\n\n"
+    "Include the repository (e.g. `owner/repo`) and any symptoms or error details. "
+    "I will investigate strictly read-only, reply with Non-Technical and Technical reports, "
+    "and ask for Human-in-the-Loop approval before opening any Pull Request."
+)
+
+HELP_MESSAGE = (
+    "How to use Incident Warroom:\n"
+    "- Send a message describing the issue and include the repository name (`owner/repo`).\n"
+    "- I read the repository (and any connected logs/database views) in read-only mode.\n"
+    "- Review the report and click [Approve Create PR] or [Dismiss] on any proposed fix."
+)
 
 
 class TelegramAdapter:
@@ -180,6 +200,19 @@ class TelegramAdapter:
             reply_to_message_id=int(message_id),
         )
 
+    @staticmethod
+    def build_command_reply(text: str) -> str | None:
+        """Return an immediate static reply for `/start` or `/help`, or `None` for normal text."""
+        stripped = text.strip()
+        if not stripped.startswith("/"):
+            return None
+        command = stripped.split()[0].split("@", 1)[0].lower()
+        if command == "/start":
+            return WELCOME_MESSAGE
+        if command == "/help":
+            return HELP_MESSAGE
+        return None
+
     def _build_dispatcher(self) -> Dispatcher:
         dispatcher = Dispatcher()
 
@@ -191,12 +224,26 @@ class TelegramAdapter:
                 return
             if message.from_user is None or message.from_user.is_bot:
                 return
+            stripped = message.text.strip()
+            command_reply = self.build_command_reply(stripped)
+            if command_reply is not None:
+                await self._ensure_bot().send_message(
+                    chat_id=self._chat_id,
+                    text=command_reply,
+                )
+                return
+
+            with contextlib.suppress(Exception):
+                await self._ensure_bot().send_chat_action(
+                    chat_id=self._chat_id,
+                    action="typing",
+                )
             try:
                 await self.handle_inbound_message(
                     message_id=str(message.message_id),
                     chat_id=str(message.chat.id),
                     user_id=message.from_user.id,
-                    text=message.text.strip(),
+                    text=stripped,
                 )
             except Exception as exc:
                 logger.exception("Telegram investigation failed for message %s", message.message_id)
@@ -235,6 +282,13 @@ class TelegramAdapter:
         """Initialize the `aiogram` Bot and launch background polling when enabled."""
         bot = self._ensure_bot()
         if self._enable_polling and self._polling_task is None:
+            with contextlib.suppress(Exception):
+                await bot.set_my_commands(
+                    [
+                        BotCommand(command="start", description="Check bot status and get started"),
+                        BotCommand(command="help", description="How to report a bug"),
+                    ]
+                )
             self._dispatcher = self._build_dispatcher()
             self._polling_task = asyncio.create_task(
                 self._dispatcher.start_polling(bot, handle_signals=False),

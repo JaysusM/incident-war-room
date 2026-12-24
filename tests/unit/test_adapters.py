@@ -245,6 +245,11 @@ async def test_telegram_adapter_inline_keyboard_and_callback_routing() -> None:
     )
     assert len(text) <= TELEGRAM_MESSAGE_LIMIT
 
+    assert adapter.build_command_reply("/start") is not None
+    assert adapter.build_command_reply("/start@warroom_bot") is not None
+    assert adapter.build_command_reply("/help") is not None
+    assert adapter.build_command_reply("Checkout 500 in org/repo") is None
+
     markup = adapter.build_inline_keyboard(report)
     assert markup is not None
     buttons = markup.inline_keyboard[0]
