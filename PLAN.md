@@ -135,13 +135,14 @@ uv run pytest tests/unit/test_citation_verifier.py tests/unit/test_redaction.py 
 
 ---
 
-## Phase 4 — Decoupled ChatOps Adapters (Telegram, Discord & Generic Webhook)
+## Phase 4 — Decoupled ChatOps Adapters (Telegram, Discord & Generic Webhook) *(Complete)*
 
 ### Objective
 Implement the shared dual-report formatter and all four `ChatAdapter` implementations: native `TelegramAdapter` (`aiogram` v3), native `DiscordAdapter` (`discord.py`), generic `WebhookAdapter` (webhook-in + outbound callback URL out via `httpx` for Slack/Teams/custom portals), and `MemoryAdapter` for offline tests.
 
-### Files to Modify / Create
-- `src/incident_warroom/adapters/formatting.py` *(new)* — Pure rendering helpers formatting:
+### Files Modified / Created
+- `src/incident_warroom/adapters/schemas.py` — Adapter schemas (`FormattedReport`, `PublishedMessage`).
+- `src/incident_warroom/adapters/formatting.py` — Pure rendering helpers formatting:
   - Non-Technical Summary section + Technical Report section
   - MCP health badges (`[OK]`/`[DEGRADED]`/`[DOWN]`/`[CUTOFF OPEN]`/`[OPTIONAL-SKIPPED]`)
   - Verified vs. unverified citation markers and latency/cost footer

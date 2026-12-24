@@ -2,7 +2,7 @@
 
 An internal, decoupled ChatOps bug-investigation and incident-triage engine built in Python 3.12+. A team member drops a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab repository + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and asks for **Human-in-the-Loop approval** to open a Pull Request / Merge Request for developers to review.
 
-> **Project Status:** Phases 1–3 complete (core policy/Alembic storage, dynamic resilient MCP layer, and read-only `pydantic-ai` investigation agent + FastAPI webhooks/approvals). See [PLAN.md](PLAN.md) for the 5-phase execution roadmap and [AGENTS.md](AGENTS.md) for security guardrails.
+> **Project Status:** Phases 1–4 complete (core policy/Alembic storage, dynamic resilient MCP layer, read-only `pydantic-ai` investigation agent + FastAPI webhooks/approvals, and Telegram/Discord/Webhook/Memory ChatOps adapters). Phase 5 (25-case offline eval harness & production FDE docs) is next. See [PLAN.md](PLAN.md) for the 5-phase execution roadmap and [AGENTS.md](AGENTS.md) for security guardrails.
 
 ## Design Principles
 
@@ -13,14 +13,14 @@ An internal, decoupled ChatOps bug-investigation and incident-triage engine buil
 
 ## Architecture & Domain Model (Current State)
 
-Legend: solid-border implemented components reflect **Phases 1–3**; dashed-border components are typed stubs scheduled for **Phase 4**.
+All runtime components (**Phases 1–4**) are implemented and testable offline (`WARROOM_MODE=offline`).
 
 ### System Architecture & Data Flow
 
 ```mermaid
 flowchart TD
-    subgraph ChatOps["ChatOps & API Entrypoints"]
-        CHAT["ChatAdapter (Phase 4 stubs): TelegramAdapter, DiscordAdapter, WebhookAdapter, MemoryAdapter"]
+    subgraph ChatOps["ChatOps & API Entrypoints (Phase 4 implemented)"]
+        CHAT["ChatAdapter: TelegramAdapter, DiscordAdapter, WebhookAdapter, MemoryAdapter"]
         API["FastAPI api/app.py (/health, /investigations, /webhooks/*, /actions/*/decision)"]
     end
 
@@ -65,10 +65,8 @@ flowchart TD
     CFG -.-> API & POL & REG & STORE
 
     classDef done fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
-    classDef stub fill:#f5f5f5,stroke:#757575,stroke-dasharray: 5 5,color:#424242
 
-    class CFG,GATE,POL,STORE,REG,RES,MOCK,VCS,LOGS,DB,API,TRIAGE,CITE,TELEM done
-    class CHAT stub
+    class CFG,GATE,POL,STORE,REG,RES,MOCK,VCS,LOGS,DB,API,TRIAGE,CITE,TELEM,CHAT done
 ```
 
 ### Full Domain & Contract Class Model
