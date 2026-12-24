@@ -38,7 +38,7 @@ uv run pytest tests/test_smoke.py tests/unit/test_policy.py tests/unit/test_stor
 
 ---
 
-## Phase 2 — Resilient Parallel MCP Layer & Offline Fake MCP Servers
+## Phase 2 — Resilient Parallel MCP Layer & Offline Fake MCP Servers *(Complete)*
 
 ### Objective
 Implement concurrent read-only fan-out across configured VCS (`github` / `gitlab`), optional log/tracker (`server_logs`, `sentry`, `linear`), and optional read-only `database` MCP providers, protected by per-server timeouts, bounded retries, `FailureCutoff` cooldown guards, read-only SQL & view-allowlist validation, protected PR path checks, optional-provider skipping, and deterministic `OfflineFakeMcpServer` fault simulation.

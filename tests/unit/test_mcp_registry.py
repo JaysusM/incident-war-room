@@ -1,0 +1,305 @@
+"""Unit tests for `McpRegistry` concurrent fan-out, degradation, and write guards."""
+
+import time
+
+import pytest
+from mcp.types import CallToolResult, TextContent
+
+from incident_warroom.domain.errors import (
+    ActionNotPermittedError,
+    ProtectedPathError,
+    UnsafeQueryError,
+)
+from incident_warroom.domain.models import (
+    ActionRisk,
+    ApprovalStatus,
+    IncidentEvent,
+    IncidentSource,
+    McpServerHealth,
+    ProposedAction,
+    build_idempotency_key,
+)
+from incident_warroom.mcp.clients import LiveMcpClient
+from incident_warroom.mcp.mocks import FaultInjectionRule, FaultMode, OfflineFakeMcpServer
+from incident_warroom.mcp.registry import McpProvider, McpRegistry, McpServerName
+from incident_warroom.mcp.resilience import McpServerError, ResilienceConfig
+
+
+def _make_event(event_id: str = "inc-42") -> IncidentEvent:
+    return IncidentEvent(
+        event_id=event_id,
+        source=IncidentSource.CHAT,
+        title="Checkout returns 500 on discount code",
+        summary="Users report 500 error when applying promo code.",
+        service="checkout",
+        repository="org/checkout",
+    )
+
+
+def _make_pr_action(
+    *,
+    incident_id: str = "inc-42",
+    target_server: str = "github",
+    tool_name: str = "create_pull_request",
+    status: ApprovalStatus = ApprovalStatus.APPROVED,
+    arguments: dict[str, object] | None = None,
+) -> ProposedAction:
+    args = dict(
+        arguments if arguments is not None else {"title": "Fix null check", "files": ["src/app.py"]}
+    )
+    return ProposedAction(
+        action_id="act-pr-1",
+        incident_id=incident_id,
+        tool_name=tool_name,
+        target_server=target_server,
+        risk=ActionRisk.WRITE,
+        description="Open fix PR",
+        arguments=args,
+        idempotency_key=build_idempotency_key(
+            incident_id=incident_id,
+            target_server=target_server,
+            tool_name=tool_name,
+            arguments=args,
+        ),
+        status=status,
+    )
+
+
+async def test_parallel_fan_out_runs_concurrently_across_configured_servers() -> None:
+    """Multiple MCP providers execute concurrently (wall time tracks max, not sum)."""
+    delay = 0.06
+    providers: dict[McpServerName, McpProvider] = {
+        McpServerName.GITHUB: OfflineFakeMcpServer(
+            McpServerName.GITHUB,
+            fixture_data={"commits": ["abc1234"]},
+            fault_rule=FaultInjectionRule(server=McpServerName.GITHUB, delay_seconds=delay),
+        ),
+        McpServerName.SERVER_LOGS: OfflineFakeMcpServer(
+            McpServerName.SERVER_LOGS,
+            fixture_data={"traces": ["tr-99"]},
+            fault_rule=FaultInjectionRule(server=McpServerName.SERVER_LOGS, delay_seconds=delay),
+        ),
+        McpServerName.SENTRY: OfflineFakeMcpServer(
+            McpServerName.SENTRY,
+            fixture_data={"issues": ["SEN-10"]},
+            fault_rule=FaultInjectionRule(server=McpServerName.SENTRY, delay_seconds=delay),
+        ),
+        McpServerName.DATABASE: OfflineFakeMcpServer(
+            McpServerName.DATABASE,
+            fixture_data={"views": ["v_order_diagnostics"]},
+            fault_rule=FaultInjectionRule(server=McpServerName.DATABASE, delay_seconds=delay),
+        ),
+    }
+    registry = McpRegistry(providers)
+
+    started = time.perf_counter()
+    ctx = await registry.gather_incident_context(_make_event())
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < delay * 3.0
+    assert set(ctx.evidence.keys()) == {"github", "server_logs", "sentry", "database"}
+    assert ctx.degraded_servers == []
+    assert ctx.skipped_servers == ["linear"]
+    assert all(health is McpServerHealth.HEALTHY for health in ctx.server_health.values())
+
+
+async def test_repo_only_configuration_marks_optional_servers_skipped_not_degraded() -> None:
+    """Omitting optional log/tracker/DB MCPs cleanly populates `skipped_servers`."""
+    gitlab = OfflineFakeMcpServer(McpServerName.GITLAB, fixture_data={"mrs": ["!12"]})
+    registry = McpRegistry({McpServerName.GITLAB: gitlab})
+
+    ctx = await registry.gather_incident_context(_make_event())
+
+    assert ctx.evidence == {"gitlab": {"mrs": ["!12"]}}
+    assert ctx.server_health == {"gitlab": McpServerHealth.HEALTHY}
+    assert ctx.degraded_servers == []
+    assert ctx.skipped_servers == ["server_logs", "sentry", "linear", "database"]
+
+
+async def test_partial_and_total_outages_degrade_gracefully_without_raising() -> None:
+    """Upstream timeouts, 500s, and transient 429s never crash context gathering."""
+    config = ResilienceConfig(max_retries=1, failure_threshold=2, base_backoff_seconds=0.0)
+    registry = McpRegistry(
+        {
+            McpServerName.GITHUB: OfflineFakeMcpServer(
+                McpServerName.GITHUB,
+                fixture_data={"commits": ["def5678"]},
+            ),
+            McpServerName.DATABASE: OfflineFakeMcpServer(
+                McpServerName.DATABASE,
+                fault_rule=FaultInjectionRule(
+                    server=McpServerName.DATABASE, mode=FaultMode.TIMEOUT
+                ),
+            ),
+            McpServerName.SENTRY: OfflineFakeMcpServer(
+                McpServerName.SENTRY,
+                fault_rule=FaultInjectionRule(
+                    server=McpServerName.SENTRY, mode=FaultMode.SERVER_ERROR_500
+                ),
+            ),
+            McpServerName.LINEAR: OfflineFakeMcpServer(
+                McpServerName.LINEAR,
+                fixture_data={"issues": ["ENG-7"]},
+                fault_rule=FaultInjectionRule(
+                    server=McpServerName.LINEAR, mode=FaultMode.RATE_LIMIT_429, fail_times=1
+                ),
+            ),
+        },
+        resilience_config=config,
+    )
+
+    ctx = await registry.gather_incident_context(_make_event())
+
+    assert ctx.evidence == {"github": {"commits": ["def5678"]}, "linear": {"issues": ["ENG-7"]}}
+    assert ctx.server_health["github"] is McpServerHealth.HEALTHY
+    assert ctx.server_health["linear"] is McpServerHealth.DEGRADED
+    assert ctx.server_health["database"] is McpServerHealth.UNAVAILABLE
+    assert ctx.server_health["sentry"] is McpServerHealth.UNAVAILABLE
+    assert set(ctx.degraded_servers) == {"database", "sentry", "linear"}
+    assert ctx.skipped_servers == ["server_logs"]
+
+    # Second failure trips database & sentry cutoffs; third call short-circuits with CUTOFF_OPEN.
+    await registry.gather_incident_context(_make_event("inc-43"))
+    third = await registry.gather_incident_context(_make_event("inc-44"))
+    assert third.server_health["database"] is McpServerHealth.CUTOFF_OPEN
+    assert third.server_health["sentry"] is McpServerHealth.CUTOFF_OPEN
+    assert third.evidence["github"] == {"commits": ["def5678"]}
+
+    # Total outage still returns an empty `AggregatedContext` rather than raising.
+    all_down = McpRegistry(
+        {
+            McpServerName.GITHUB: OfflineFakeMcpServer(
+                McpServerName.GITHUB,
+                fault_rule=FaultInjectionRule(
+                    server=McpServerName.GITHUB, mode=FaultMode.SERVER_ERROR_500
+                ),
+            ),
+        },
+        resilience_config=ResilienceConfig(max_retries=0, base_backoff_seconds=0.0),
+    )
+    down_ctx = await all_down.gather_incident_context(_make_event("inc-down"))
+    assert down_ctx.evidence == {}
+    assert down_ctx.degraded_servers == ["github"]
+
+
+async def test_run_readonly_tool_enforces_read_allowlist_and_sql_guard() -> None:
+    """`run_readonly_tool` permits safe reads and blocks writes or unsafe SQL."""
+    db_server = OfflineFakeMcpServer(
+        McpServerName.DATABASE,
+        fixture_data={"tools": {"run_readonly_query": {"rows": [{"count": 3}]}}},
+    )
+    registry = McpRegistry({McpServerName.DATABASE: db_server})
+
+    ok = await registry.run_readonly_tool(
+        McpServerName.DATABASE,
+        "run_readonly_query",
+        {"query": "SELECT COUNT(*) FROM v_order_diagnostics"},
+    )
+    assert ok.ok is True
+    assert ok.data == {"rows": [{"count": 3}]}
+    assert len(db_server.tool_calls) == 1
+
+    with pytest.raises(UnsafeQueryError):
+        await registry.run_readonly_tool(
+            McpServerName.DATABASE,
+            "run_readonly_query",
+            {"query": "DELETE FROM orders"},
+        )
+    assert len(db_server.tool_calls) == 1
+
+    with pytest.raises(ActionNotPermittedError):
+        await registry.run_readonly_tool(McpServerName.GITHUB, "create_pull_request", {})
+
+
+async def test_execute_approved_action_enforces_approval_allowlist_paths_and_branch() -> None:
+    """Only `APPROVED` PR/MR creations on safe paths and `bot/fix-*` branches execute."""
+    github = OfflineFakeMcpServer(McpServerName.GITHUB)
+    gitlab = OfflineFakeMcpServer(McpServerName.GITLAB)
+    database = OfflineFakeMcpServer(McpServerName.DATABASE)
+    registry = McpRegistry(
+        {
+            McpServerName.GITHUB: github,
+            McpServerName.GITLAB: gitlab,
+            McpServerName.DATABASE: database,
+        }
+    )
+
+    # Approved GitHub PR injects deterministic branch prefix when omitted.
+    gh_result = await registry.execute_approved_action(_make_pr_action())
+    assert gh_result["status"] == "ok"
+    assert len(github.tool_calls) == 1
+    assert github.tool_calls[0].arguments["branch"] == "bot/fix-inc-42"
+
+    # Approved GitLab MR with valid prefixed branch succeeds.
+    gl_action = _make_pr_action(
+        target_server="gitlab",
+        tool_name="create_merge_request",
+        arguments={"files": ["src/pricing.py"], "branch": "bot/fix-inc-42-null-check"},
+    )
+    gl_result = await registry.execute_approved_action(gl_action)
+    assert gl_result["status"] == "ok"
+    assert len(gitlab.tool_calls) == 1
+
+    # PENDING and DISMISSED actions are rejected.
+    for blocked_status in (ApprovalStatus.PENDING, ApprovalStatus.DISMISSED):
+        with pytest.raises(ActionNotPermittedError):
+            await registry.execute_approved_action(_make_pr_action(status=blocked_status))
+
+    # Disallowed writes (DB, merge_pull_request) are rejected even when APPROVED.
+    with pytest.raises(ActionNotPermittedError):
+        await registry.execute_approved_action(
+            _make_pr_action(target_server="database", tool_name="execute_sql")
+        )
+    with pytest.raises(ActionNotPermittedError):
+        await registry.execute_approved_action(_make_pr_action(tool_name="merge_pull_request"))
+
+    # Protected CI/CD paths are rejected even when APPROVED.
+    with pytest.raises(ProtectedPathError):
+        await registry.execute_approved_action(
+            _make_pr_action(
+                target_server="gitlab",
+                tool_name="create_merge_request",
+                arguments={"files": [".gitlab-ci.yml"]},
+            )
+        )
+
+    # Force-push and non-prefixed branches (like `main`) are rejected.
+    with pytest.raises(ActionNotPermittedError):
+        await registry.execute_approved_action(
+            _make_pr_action(arguments={"files": ["src/app.py"], "force_push": True})
+        )
+    with pytest.raises(ActionNotPermittedError):
+        await registry.execute_approved_action(
+            _make_pr_action(arguments={"files": ["src/app.py"], "branch": "main"})
+        )
+
+    assert len(github.tool_calls) == 1
+    assert len(gitlab.tool_calls) == 1
+    assert len(database.tool_calls) == 0
+
+
+def test_live_mcp_client_protocol_conformance_and_result_normalization() -> None:
+    """`LiveMcpClient` satisfies `McpProvider` and normalizes MCP v2 `CallToolResult` payloads."""
+    client = LiveMcpClient(
+        server_name=McpServerName.GITHUB,
+        url="https://mcp.example.invalid/github",
+        bearer_token="tok-test",
+    )
+    provider: McpProvider = client
+    assert provider.server_name is McpServerName.GITHUB
+
+    structured = CallToolResult(content=[], structured_content={"sha": "abc1234"})
+    assert client.normalize_tool_result(structured) == {"sha": "abc1234"}
+
+    json_text = CallToolResult(content=[TextContent(type="text", text='{"ok": true}')])
+    assert client.normalize_tool_result(json_text) == {"ok": True}
+
+    plain_text = CallToolResult(content=[TextContent(type="text", text="raw log line")])
+    assert client.normalize_tool_result(plain_text) == {"text": "raw log line"}
+
+    err_result = CallToolResult(
+        content=[TextContent(type="text", text="upstream failure")],
+        is_error=True,
+    )
+    with pytest.raises(McpServerError, match="upstream failure"):
+        client.normalize_tool_result(err_result)

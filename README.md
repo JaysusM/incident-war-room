@@ -2,7 +2,7 @@
 
 An internal, decoupled ChatOps bug-investigation and incident-triage engine built in Python 3.12+. A team member drops a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab repository + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and asks for **Human-in-the-Loop approval** to open a Pull Request / Merge Request for developers to review.
 
-> **Project Status:** Phase 1 complete and aligned to internal read-only investigation + Human-in-the-Loop PR creation. See [PLAN.md](PLAN.md) for the 5-phase execution roadmap and [AGENTS.md](AGENTS.md) for security guardrails.
+> **Project Status:** Phases 1–2 complete (core policy/Alembic storage + resilient parallel MCP layer). See [PLAN.md](PLAN.md) for the 5-phase execution roadmap and [AGENTS.md](AGENTS.md) for security guardrails.
 
 ## Design Principles
 
@@ -13,7 +13,7 @@ An internal, decoupled ChatOps bug-investigation and incident-triage engine buil
 
 ## Architecture & Domain Model (Current State)
 
-Legend: solid-border implemented components reflect **Phase 1 + Scaffold**; dashed-border components are typed stubs scheduled for **Phases 2–4**.
+Legend: solid-border implemented components reflect **Phases 1–2**; dashed-border components are typed stubs scheduled for **Phases 3–4**.
 
 ### System Architecture & Data Flow
 
@@ -30,7 +30,7 @@ flowchart TD
         TELEM["TelemetryTracker"]
     end
 
-    subgraph MCP["Resilient Parallel MCP Layer (Phase 2 stubs)"]
+    subgraph MCP["Resilient Parallel MCP Layer (Phase 2 implemented)"]
         REG["McpRegistry (concurrent fan-out)"]
         RES["FailureCutoff + execute_with_resilience"]
         MOCK["OfflineFakeMcpServer (fault simulation)"]
@@ -67,8 +67,8 @@ flowchart TD
     classDef done fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
     classDef stub fill:#f5f5f5,stroke:#757575,stroke-dasharray: 5 5,color:#424242
 
-    class CFG,GATE,POL,STORE done
-    class CHAT,TRIAGE,CITE,TELEM,REG,RES,MOCK,VCS,LOGS,DB stub
+    class CFG,GATE,POL,STORE,REG,RES,MOCK,VCS,LOGS,DB done
+    class CHAT,TRIAGE,CITE,TELEM stub
 ```
 
 ### Full Domain & Contract Class Model
