@@ -56,6 +56,21 @@ def test_apply_llm_api_keys_bridges_env_without_overwriting_existing(
     assert os.environ["GOOGLE_API_KEY"] == "dotenv-gemini-key"
 
 
+def test_settings_treats_blank_env_values_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Blank `.env` lines like `DISCORD_CHANNEL_ID=` parse cleanly as `None`."""
+    monkeypatch.setenv("DISCORD_CHANNEL_ID", "")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "   ")
+    monkeypatch.setenv("LLM_COST_PER_1K_INPUT_USD", "")
+    monkeypatch.setenv("LLM_COST_PER_1K_OUTPUT_USD", "")
+
+    settings = Settings()
+
+    assert settings.discord_channel_id is None
+    assert settings.telegram_chat_id is None
+    assert settings.llm_cost_per_1k_input_usd is None
+    assert settings.llm_cost_per_1k_output_usd is None
+
+
 def test_stdio_mcp_client_parses_command_line_and_merges_env() -> None:
     """Parses shell-style stdio commands and merges child token environment variables."""
     client = StdioMcpClient.from_command_line(

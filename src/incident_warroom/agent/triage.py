@@ -246,10 +246,7 @@ class TriageOrchestrator:
             output_type=AgentInvestigationDraft,
             instructions=_SYSTEM_INSTRUCTIONS,
         )
-        self._telemetry = telemetry_tracker or TelemetryTracker(
-            cost_per_1k_input_usd=0.0025,
-            cost_per_1k_output_usd=0.0100,
-        )
+        self._telemetry = telemetry_tracker or TelemetryTracker()
         self._verifier = citation_verifier or CitationVerifier()
         self._redactor = redaction_filter or RedactionFilter()
         self._policy = policy or AccessPolicy(authorized_approvers=frozenset())

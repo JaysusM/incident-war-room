@@ -5,7 +5,7 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -43,11 +43,11 @@ class Settings(BaseSettings):
     # Server-side Human-in-the-Loop RBAC allowlist (comma-separated actor IDs)
     authorized_approvers: str = Field(default="")
 
-    # LLM & telemetry pricing
+    # LLM & telemetry pricing (auto-detected per model via genai-prices; optional overrides)
     llm_model: str = "test"
     llm_max_tool_requests: int = Field(default=12, ge=1)
-    llm_cost_per_1k_input_usd: float = 0.0025
-    llm_cost_per_1k_output_usd: float = 0.0100
+    llm_cost_per_1k_input_usd: float | None = None
+    llm_cost_per_1k_output_usd: float | None = None
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
@@ -88,6 +88,20 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: int | None = None
     webhook_adapter_outbound_url: str | None = None
+
+    @field_validator(
+        "llm_cost_per_1k_input_usd",
+        "llm_cost_per_1k_output_usd",
+        "discord_channel_id",
+        "telegram_chat_id",
+        mode="before",
+    )
+    @classmethod
+    def _empty_str_to_none(cls, value: object) -> object:
+        """Treat blank `.env` values (e.g. `DISCORD_CHANNEL_ID=`) as `None`."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @property
     def approver_allowlist(self) -> frozenset[str]:
