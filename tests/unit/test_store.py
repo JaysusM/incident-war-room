@@ -15,6 +15,7 @@ from incident_warroom.domain.models import (
     build_idempotency_key,
 )
 from incident_warroom.domain.policy import ActionNotFoundError, InvalidStateTransitionError
+from incident_warroom.storage.migrator import downgrade_database, upgrade_database
 from incident_warroom.storage.store import SqliteApprovalStore
 
 
@@ -205,3 +206,65 @@ async def test_audit_log_immutability_triggers_block_update_and_delete(tmp_path:
     after = await store.list_audit_entries("inc-audit")
     assert len(after) == 1
     assert after[0].actor == "system:triage"
+
+
+async def test_alembic_migrations_upgrade_and_downgrade_roundtrip(tmp_path: Path) -> None:
+    """Migrations move cleanly forward (`head`), backward (`base`), and forward again."""
+    db_file = tmp_path / "migrated.db"
+
+    upgrade_database(db_file, revision="head")
+    async with aiosqlite.connect(db_file) as conn:
+        tables = {
+            str(row[0])
+            for row in await (
+                await conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            ).fetchall()
+        }
+        triggers = {
+            str(row[0])
+            for row in await (
+                await conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+            ).fetchall()
+        }
+    assert {"proposed_actions", "audit_log", "alembic_version"}.issubset(tables)
+    assert {"trg_audit_log_no_update", "trg_audit_log_no_delete"}.issubset(triggers)
+
+    downgrade_database(db_file, revision="base")
+    async with aiosqlite.connect(db_file) as conn:
+        tables_after_down = {
+            str(row[0])
+            for row in await (
+                await conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            ).fetchall()
+        }
+        triggers_after_down = {
+            str(row[0])
+            for row in await (
+                await conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+            ).fetchall()
+        }
+    assert "proposed_actions" not in tables_after_down
+    assert "audit_log" not in tables_after_down
+    assert triggers_after_down == set()
+
+    upgrade_database(db_file, revision="head")
+    store = SqliteApprovalStore(db_file)
+    saved = await store.enqueue_action(_make_action(action_id="act-after-reupgrade"))
+    assert await store.get_action(saved.action_id) == saved
+
+
+async def test_entity_repositories_work_independently(tmp_path: Path) -> None:
+    """`SqliteAuditStore` and `SqliteActionStore` compose cleanly over a shared `SqliteDatabase`."""
+    from incident_warroom.storage import SqliteActionStore, SqliteAuditStore, SqliteDatabase
+
+    db = SqliteDatabase(tmp_path / "entities.db")
+    await db.initialize()
+
+    audit_repo = SqliteAuditStore(db)
+    action_repo = SqliteActionStore(db, audit_repo)
+
+    action = await action_repo.enqueue(_make_action(action_id="act-entity-1", incident_id="inc-e1"))
+    assert await action_repo.get(action.action_id) == action
+
+    entries = await audit_repo.list_by_incident("inc-e1")
+    assert [entry.event_type for entry in entries] == ["action_enqueued"]

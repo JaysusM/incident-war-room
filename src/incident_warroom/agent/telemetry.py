@@ -18,10 +18,7 @@ class TriageTelemetry(BaseModel):
 
 
 class TelemetryTracker:
-    """Computes token cost estimates and aggregates run-level latency metrics.
-
-    Full usage extraction from `pydantic-ai` run results will be implemented in Phase 3.
-    """
+    """Computes token cost estimates and aggregates run-level latency metrics."""
 
     def __init__(
         self,
@@ -34,7 +31,7 @@ class TelemetryTracker:
 
     def estimate_cost_usd(self, *, input_tokens: int, output_tokens: int) -> float:
         """Calculate estimated USD spend from input and output token counts."""
-        raise NotImplementedError("Implemented in Phase 3")
+        raise NotImplementedError
 
     def build_telemetry(
         self,
@@ -47,4 +44,4 @@ class TelemetryTracker:
         mcp_latencies_ms: dict[str, float] | None = None,
     ) -> TriageTelemetry:
         """Assemble an immutable `TriageTelemetry` record for a completed triage run."""
-        raise NotImplementedError("Implemented in Phase 3")
+        raise NotImplementedError

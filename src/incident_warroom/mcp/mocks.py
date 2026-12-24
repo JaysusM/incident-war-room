@@ -1,4 +1,4 @@
-"""Deterministic fault-injecting mock MCP providers for offline tests and evals."""
+"""Deterministic fault-injecting offline fake MCP servers for local runs, tests, and evals."""
 
 from enum import StrEnum
 from typing import Any
@@ -20,7 +20,7 @@ class FaultMode(StrEnum):
 
 
 class FaultInjectionRule(BaseModel):
-    """Deterministic fault injection schedule for a mock MCP server."""
+    """Deterministic fault injection schedule for an offline fake MCP server."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -30,12 +30,8 @@ class FaultInjectionRule(BaseModel):
     delay_seconds: float = Field(default=0.0, ge=0.0)
 
 
-class MockMcpProvider:
-    """Offline mock MCP server supporting fixture responses and injected faults.
-
-    Full fixture replay, call recording, and transient/permanent fault injection
-    will be implemented in Phase 2.
-    """
+class OfflineFakeMcpServer:
+    """Offline fake MCP server returning canned fixture data or simulated upstream faults."""
 
     def __init__(
         self,
@@ -43,19 +39,14 @@ class MockMcpProvider:
         fixture_data: dict[str, Any] | None = None,
         fault_rule: FaultInjectionRule | None = None,
     ) -> None:
-        self._server_name = server_name
+        self.server_name = server_name
         self._fixture_data: dict[str, Any] = dict(fixture_data or {})
         self._fault_rule = fault_rule
 
-    @property
-    def server_name(self) -> McpServerName:
-        """Return the canonical MCP server identifier."""
-        return self._server_name
-
     async def fetch_context(self, event: IncidentEvent) -> dict[str, Any]:
-        """Return deterministic fixture evidence or raise an injected fault."""
-        raise NotImplementedError("Implemented in Phase 2")
+        """Return deterministic fixture evidence or raise a simulated fault."""
+        raise NotImplementedError
 
     async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Simulate executing an approved MCP write tool and record the call."""
-        raise NotImplementedError("Implemented in Phase 2")
+        raise NotImplementedError

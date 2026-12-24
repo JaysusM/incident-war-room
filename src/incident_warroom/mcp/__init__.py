@@ -1,10 +1,10 @@
-"""Resilient external MCP client orchestration and deterministic mocks."""
+"""Resilient external MCP client orchestration and deterministic offline fake servers."""
 
-from incident_warroom.mcp.mocks import FaultInjectionRule, FaultMode, MockMcpProvider
+from incident_warroom.mcp.mocks import FaultInjectionRule, FaultMode, OfflineFakeMcpServer
 from incident_warroom.mcp.registry import AggregatedContext, McpProvider, McpRegistry, McpServerName
 from incident_warroom.mcp.resilience import (
-    CircuitBreaker,
-    CircuitState,
+    CutoffState,
+    FailureCutoff,
     McpCallResult,
     ResilienceConfig,
     execute_with_resilience,
@@ -12,15 +12,15 @@ from incident_warroom.mcp.resilience import (
 
 __all__ = [
     "AggregatedContext",
-    "CircuitBreaker",
-    "CircuitState",
+    "CutoffState",
+    "FailureCutoff",
     "FaultInjectionRule",
     "FaultMode",
     "McpCallResult",
     "McpProvider",
     "McpRegistry",
     "McpServerName",
-    "MockMcpProvider",
+    "OfflineFakeMcpServer",
     "ResilienceConfig",
     "execute_with_resilience",
 ]

@@ -1,4 +1,4 @@
-"""Timeout, bounded retry, circuit breaker, and graceful degradation stubs."""
+"""Timeout, bounded retry, failure cutoff cooldown, and graceful degradation stubs."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -9,8 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from incident_warroom.domain.models import McpServerHealth
 
 
-class CircuitState(StrEnum):
-    """Circuit breaker finite-state machine states."""
+class CutoffState(StrEnum):
+    """Failure cutoff state machine states (closed -> open cooldown -> half-open probe)."""
 
     CLOSED = "closed"
     OPEN = "open"
@@ -18,7 +18,7 @@ class CircuitState(StrEnum):
 
 
 class ResilienceConfig(BaseModel):
-    """Per-server timeout, retry, and circuit breaker configuration."""
+    """Per-server timeout, retry, and failure cutoff cooldown configuration."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -40,28 +40,30 @@ class McpCallResult[T]:
     latency_ms: float = 0.0
 
 
-class CircuitBreaker:
-    """Tracks consecutive upstream failures and short-circuits calls while open.
+class FailureCutoff:
+    """Tracks consecutive upstream failures and pauses calls during a cooldown window.
 
-    Full state-transition and half-open probe logic will be implemented in Phase 2.
+    When an MCP server fails `failure_threshold` times in a row, this guard opens
+    and immediately fails fast for `reset_timeout_seconds` instead of stalling
+    investigations against an unhealthy server.
     """
 
     def __init__(self, server: str, config: ResilienceConfig) -> None:
         self.server = server
         self.config = config
-        self.state = CircuitState.CLOSED
+        self.state = CutoffState.CLOSED
 
     def allow_request(self) -> bool:
-        """Return whether a request may proceed through the circuit breaker."""
-        raise NotImplementedError("Implemented in Phase 2")
+        """Return whether a request may proceed through the failure cutoff guard."""
+        raise NotImplementedError
 
     def record_success(self) -> None:
         """Record a successful call and reset failure counters."""
-        raise NotImplementedError("Implemented in Phase 2")
+        raise NotImplementedError
 
     def record_failure(self) -> None:
-        """Record a failed call and open the circuit if threshold is exceeded."""
-        raise NotImplementedError("Implemented in Phase 2")
+        """Record a failed call and open the cutoff if the failure threshold is reached."""
+        raise NotImplementedError
 
 
 async def execute_with_resilience[T](
@@ -69,7 +71,7 @@ async def execute_with_resilience[T](
     operation: Callable[[], Awaitable[T]],
     *,
     config: ResilienceConfig,
-    breaker: CircuitBreaker,
+    cutoff: FailureCutoff,
 ) -> McpCallResult[T]:
-    """Execute an async MCP operation with timeout, backoff retries, and breaker protection."""
-    raise NotImplementedError("Implemented in Phase 2")
+    """Execute an async MCP operation with timeout, backoff retries, and failure cutoff."""
+    raise NotImplementedError

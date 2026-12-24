@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     # Persistence
     database_path: Path = Path("./data/incident_warroom.db")
 
-    # Server-side HITL RBAC allowlist (comma-separated actor IDs)
+    # Server-side Human-in-the-Loop RBAC allowlist (comma-separated actor IDs)
     authorized_approvers: str = Field(default="")
 
     # LLM & telemetry pricing
@@ -67,13 +67,12 @@ class Settings(BaseSettings):
     linear_api_key: SecretStr | None = None
     linear_mcp_url: str | None = None
     database_mcp_url: str | None = None
-    database_readonly_enforced: bool = True
 
-    # MCP resilience defaults
+    # MCP resilience defaults (timeouts, retries, and failure cutoff cooldown)
     mcp_timeout_seconds: float = 5.0
     mcp_max_retries: int = 2
-    mcp_circuit_breaker_threshold: int = 3
-    mcp_circuit_breaker_reset_seconds: float = 30.0
+    mcp_cutoff_failure_threshold: int = 3
+    mcp_cutoff_reset_seconds: float = 30.0
 
     # ChatOps adapters
     discord_bot_token: SecretStr | None = None

@@ -15,7 +15,9 @@ from incident_warroom.domain.models import (
 )
 from incident_warroom.domain.policy import (
     AccessPolicy,
+    ProtectedPathError,
     UnsafeQueryError,
+    validate_pr_paths,
     validate_readonly_sql,
 )
 
@@ -117,33 +119,33 @@ def test_evaluate_action_decisions_and_server_side_risk_override() -> None:
     )
     read_decision = policy.evaluate_action(read_action)
     assert read_decision.allowed is True
-    assert read_decision.requires_hitl is False
+    assert read_decision.requires_human_approval is False
 
     write_action = _make_action(
         target_server="github",
-        tool_name="revert_commit",
+        tool_name="create_pull_request",
         risk=ActionRisk.WRITE,
     )
     no_actor = policy.evaluate_action(write_action)
     assert no_actor.allowed is False
-    assert no_actor.requires_hitl is True
+    assert no_actor.requires_human_approval is True
 
     unauthorized = policy.evaluate_action(write_action, actor="discord:intruder")
     assert unauthorized.allowed is False
-    assert unauthorized.requires_hitl is True
+    assert unauthorized.requires_human_approval is True
 
     authorized = policy.evaluate_action(write_action, actor="discord:oncall-1")
     assert authorized.allowed is True
-    assert authorized.requires_hitl is True
+    assert authorized.requires_human_approval is True
 
     spoofed_read = _make_action(
         target_server="github",
-        tool_name="revert_commit",
+        tool_name="create_pull_request",
         risk=ActionRisk.READ,
     )
     spoofed_decision = policy.evaluate_action(spoofed_read, actor=None)
     assert spoofed_decision.allowed is False
-    assert spoofed_decision.requires_hitl is True
+    assert spoofed_decision.requires_human_approval is True
 
 
 def test_domain_helpers_idempotency_fsm_and_utc_normalization() -> None:
@@ -193,6 +195,7 @@ def test_domain_helpers_idempotency_fsm_and_utc_normalization() -> None:
     "query",
     [
         "SELECT id, status FROM orders WHERE id = 42",
+        "SELECT EXTRACT(EPOCH FROM created_at) AS age_s FROM v_order_diagnostics",
         "SELECT 'DELETE FROM users' AS note FROM audit_items;",
         "WITH recent AS (SELECT * FROM events LIMIT 10) SELECT * FROM recent",
         "EXPLAIN SELECT * FROM payments WHERE created_at > '2026-01-01'",
@@ -226,27 +229,34 @@ def test_readonly_sql_guard_rejects_mutating_or_stacked_queries(query: str) -> N
         validate_readonly_sql(query)
 
 
-def test_forbidden_write_servers_and_unsafe_db_query_are_blocked() -> None:
-    """Writes to `database` and `server_logs` are unconditionally denied even for approvers."""
+@pytest.mark.parametrize(
+    ("server", "tool_name"),
+    [
+        ("database", "execute_sql"),
+        ("server_logs", "purge_logs"),
+        ("sentry", "resolve_issue"),
+        ("linear", "create_issue"),
+        ("github", "merge_pull_request"),
+        ("github", "delete_branch"),
+        ("gitlab", "merge_merge_request"),
+        ("unknown_server", "anything"),
+    ],
+)
+def test_all_writes_except_git_pr_mr_creation_are_unconditionally_denied(
+    server: str,
+    tool_name: str,
+) -> None:
+    """Every write tool outside Git PR/MR creation is denied even for authorized approvers."""
     policy = AccessPolicy(authorized_approvers=["discord:oncall-1"])
+    action = _make_action(target_server=server, tool_name=tool_name, risk=ActionRisk.WRITE)
+    decision = policy.evaluate_action(action, actor="discord:oncall-1")
+    assert decision.allowed is False
+    assert "only PR/MR creation" in decision.reason
 
-    db_write = _make_action(
-        target_server="database",
-        tool_name="execute_sql",
-        risk=ActionRisk.WRITE,
-    )
-    db_decision = policy.evaluate_action(db_write, actor="discord:oncall-1")
-    assert db_decision.allowed is False
-    assert "unconditionally forbidden" in db_decision.reason
 
-    logs_write = _make_action(
-        target_server="server_logs",
-        tool_name="purge_logs",
-        risk=ActionRisk.WRITE,
-    )
-    logs_decision = policy.evaluate_action(logs_write, actor="discord:oncall-1")
-    assert logs_decision.allowed is False
-
+def test_unsafe_db_query_is_blocked_even_on_readonly_tool() -> None:
+    """Mutating or stacked SQL is blocked by the read-only SQL sanity guard."""
+    policy = AccessPolicy(authorized_approvers=["discord:oncall-1"])
     unsafe_readonly_call = ProposedAction(
         action_id="act-db-sql",
         incident_id="inc-1",
@@ -265,3 +275,72 @@ def test_forbidden_write_servers_and_unsafe_db_query_are_blocked() -> None:
     unsafe_decision = policy.evaluate_action(unsafe_readonly_call, actor="discord:oncall-1")
     assert unsafe_decision.allowed is False
     assert "unsafe database query" in unsafe_decision.reason.lower()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".gitlab-ci.yml",
+        ".gitlab/ci/deploy.yml",
+        ".github/workflows/release.yml",
+        "Dockerfile",
+        "Dockerfile.prod",
+        "docker-compose.yml",
+        "infra/main.tf",
+        "k8s/deployment.yaml",
+        ".env",
+        ".env.production",
+        "/etc/passwd",
+        "src/../../.gitlab-ci.yml",
+    ],
+)
+def test_protected_pr_path_guard_blocks_ci_infra_and_secrets(path: str) -> None:
+    """Bot-proposed PRs/MRs cannot modify CI/CD, container, infra, or secret files."""
+    with pytest.raises(ProtectedPathError):
+        validate_pr_paths([path])
+
+
+def test_protected_pr_path_guard_allows_app_code_and_blocks_in_policy() -> None:
+    """Normal source/test files pass, while protected paths are denied even for approvers."""
+    safe_paths = validate_pr_paths(
+        ["src/checkout/pricing.py", "tests/test_pricing.py", ".env.example"]
+    )
+    assert safe_paths == ["src/checkout/pricing.py", "tests/test_pricing.py", ".env.example"]
+
+    policy = AccessPolicy(authorized_approvers=["telegram:dev-1"])
+
+    safe_mr = ProposedAction(
+        action_id="act-mr-safe",
+        incident_id="inc-9",
+        tool_name="create_merge_request",
+        target_server="gitlab",
+        risk=ActionRisk.WRITE,
+        description="Fix null dereference in pricing",
+        arguments={"files": ["src/checkout/pricing.py", "tests/test_pricing.py"]},
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-9",
+            target_server="gitlab",
+            tool_name="create_merge_request",
+            arguments={"files": ["src/checkout/pricing.py", "tests/test_pricing.py"]},
+        ),
+    )
+    assert policy.evaluate_action(safe_mr, actor="telegram:dev-1").allowed is True
+
+    unsafe_mr = ProposedAction(
+        action_id="act-mr-ci",
+        incident_id="inc-9",
+        tool_name="create_merge_request",
+        target_server="gitlab",
+        risk=ActionRisk.WRITE,
+        description="Tweak pipeline and pricing",
+        arguments={"files": ["src/checkout/pricing.py", ".gitlab-ci.yml"]},
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-9",
+            target_server="gitlab",
+            tool_name="create_merge_request",
+            arguments={"files": ["src/checkout/pricing.py", ".gitlab-ci.yml"]},
+        ),
+    )
+    blocked = policy.evaluate_action(unsafe_mr, actor="telegram:dev-1")
+    assert blocked.allowed is False
+    assert "protected repository path" in blocked.reason.lower()

@@ -16,7 +16,9 @@ from incident_warroom.domain.models import (
 )
 from incident_warroom.domain.policy import (
     AccessPolicy,
+    ActionNotPermittedError,
     InvalidStateTransitionError,
+    ProtectedPathError,
     UnauthorizedApproverError,
 )
 from incident_warroom.storage.store import SqliteApprovalStore
@@ -32,15 +34,15 @@ def _make_action(
     return ProposedAction(
         action_id=action_id,
         incident_id=incident_id,
-        tool_name="create_revert_pr",
+        tool_name="create_pull_request",
         target_server="github",
         risk=risk,
-        description="Open revert PR for commit abc1234",
+        description="Open fix PR for commit abc1234",
         arguments={"sha": "abc1234"},
         idempotency_key=build_idempotency_key(
             incident_id=incident_id,
             target_server="github",
-            tool_name="create_revert_pr",
+            tool_name="create_pull_request",
             arguments={"sha": "abc1234"},
         ),
         status=status,
@@ -256,3 +258,69 @@ async def test_handle_callback_conforms_to_approval_handler_protocol(tmp_path: P
     approved_entry = next(e for e in audit if e.event_type == "action_approved")
     assert approved_entry.detail["platform"] == "discord"
     assert approved_entry.detail["callback_id"] == "cb-99"
+
+
+async def test_policy_denial_raises_specific_error_not_unauthorized(tmp_path: Path) -> None:
+    """Authorized approvers get `ProtectedPathError` / `ActionNotPermittedError`, not RBAC error."""
+    store = SqliteApprovalStore(tmp_path / "warroom.db")
+    await store.initialize()
+    executed: list[str] = []
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        executed.append(action.action_id)
+        return {"ok": True}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+    )
+
+    ci_pr = ProposedAction(
+        action_id="act-ci",
+        incident_id="inc-sec",
+        tool_name="create_merge_request",
+        target_server="gitlab",
+        risk=ActionRisk.WRITE,
+        description="Edit CI config",
+        arguments={"files": [".gitlab-ci.yml"]},
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-sec",
+            target_server="gitlab",
+            tool_name="create_merge_request",
+            arguments={"files": [".gitlab-ci.yml"]},
+        ),
+    )
+    with pytest.raises(ProtectedPathError):
+        await service.propose_action(ci_pr)
+
+    # Even if inserted directly into storage, `approve()` blocks with `ProtectedPathError`.
+    await store.enqueue_action(ci_pr)
+    with pytest.raises(ProtectedPathError):
+        await service.approve(ci_pr.action_id, actor="discord:alice")
+
+    merge_action = ProposedAction(
+        action_id="act-merge",
+        incident_id="inc-sec",
+        tool_name="merge_pull_request",
+        target_server="github",
+        risk=ActionRisk.WRITE,
+        description="Auto-merge PR",
+        arguments={"pr_number": 7},
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-sec",
+            target_server="github",
+            tool_name="merge_pull_request",
+            arguments={"pr_number": 7},
+        ),
+    )
+    with pytest.raises(ActionNotPermittedError):
+        await service.propose_action(merge_action)
+
+    await store.enqueue_action(merge_action)
+    with pytest.raises(ActionNotPermittedError):
+        await service.approve(merge_action.action_id, actor="discord:alice")
+
+    assert executed == []
+    audit = await store.list_audit_entries("inc-sec")
+    assert [e.event_type for e in audit].count("approval_denied") == 2

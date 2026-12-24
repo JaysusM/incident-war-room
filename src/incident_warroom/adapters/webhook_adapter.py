@@ -4,16 +4,17 @@ from collections.abc import Mapping
 
 from incident_warroom.adapters.base import ApprovalHandler, InboundMessage, MessageHandler
 from incident_warroom.agent.telemetry import TriageTelemetry
-from incident_warroom.domain.models import McpServerHealth, ProposedAction, RcaBrief
+from incident_warroom.domain.models import InvestigationReport, McpServerHealth, ProposedAction
 
 
 class WebhookAdapter:
     """Generic HTTP ChatAdapter receiving inbound webhooks and posting to an outbound URL.
 
     Allows plugging in Slack, MS Teams, Mattermost, or internal portals without
-    platform-specific SDK lock-in. Full `httpx` delivery and signature verification
-    will be implemented in Phase 4.
+    platform-specific SDK lock-in.
     """
+
+    platform = "webhook"
 
     def __init__(
         self,
@@ -28,33 +29,28 @@ class WebhookAdapter:
         self._on_message = on_message
         self._on_approval = on_approval
 
-    @property
-    def platform(self) -> str:
-        """Return the canonical generic webhook platform identifier."""
-        return "webhook"
-
-    async def receive_message(self, message: InboundMessage) -> RcaBrief:
+    async def receive_message(self, message: InboundMessage) -> InvestigationReport:
         """Forward an inbound webhook chat message to the investigation handler."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError
 
-    async def post_brief(
+    async def post_report(
         self,
-        brief: RcaBrief,
+        report: InvestigationReport,
         *,
         server_health: Mapping[str, McpServerHealth],
         telemetry: TriageTelemetry,
     ) -> str:
         """POST a formatted dual report + approval links/actions to `outbound_url`."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError
 
     async def update_action_status(self, message_id: str, action: ProposedAction) -> None:
         """POST an action status update payload to `outbound_url`."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError
 
     async def start(self) -> None:
         """Initialize the outbound HTTP client."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError
 
     async def stop(self) -> None:
         """Close the outbound HTTP client cleanly."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError

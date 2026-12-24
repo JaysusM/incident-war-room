@@ -1,13 +1,29 @@
-"""Core immutable domain models for incident triage, HITL actions, and auditing."""
+"""Core immutable domain models for investigations, approvals, and auditing."""
 
 import hashlib
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Final
+from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+
+def _require_non_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Value must not be empty or whitespace-only.")
+    return value
+
+
+def _ensure_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+type NonBlankStr = Annotated[str, AfterValidator(_require_non_blank)]
+type UtcDatetime = Annotated[datetime, AfterValidator(_ensure_utc)]
 
 
 class IncidentSource(StrEnum):
@@ -28,13 +44,22 @@ class ActionRisk(StrEnum):
 
 
 class ApprovalStatus(StrEnum):
-    """Lifecycle states for a HITL-gated proposed write action."""
+    """Lifecycle states for a Human-in-the-Loop gated proposed write action."""
 
     PENDING = "pending"
     APPROVED = "approved"
     DISMISSED = "dismissed"
     EXECUTED = "executed"
     FAILED = "failed"
+
+
+class McpServerHealth(StrEnum):
+    """Observed operational status of an upstream MCP server."""
+
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    UNAVAILABLE = "unavailable"
+    CUTOFF_OPEN = "cutoff_open"
 
 
 VALID_APPROVAL_TRANSITIONS: Final[Mapping[ApprovalStatus, frozenset[ApprovalStatus]]] = {
@@ -73,41 +98,41 @@ def build_idempotency_key(
     return hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 
 
-def _ensure_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
-def _require_non_blank(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Value must not be empty or whitespace-only.")
-    return value
-
-
-class McpServerHealth(StrEnum):
-    """Observed operational status of an upstream MCP server."""
-
-    HEALTHY = "healthy"
-    DEGRADED = "degraded"
-    UNAVAILABLE = "unavailable"
-    CIRCUIT_OPEN = "circuit_open"
-
-
-class Citation(BaseModel):
-    """Evidence pointer linking an RCA claim to a verified MCP artifact."""
+class InboundMessage(BaseModel):
+    """Normalized bug report / investigation request received from a chat channel."""
 
     model_config = ConfigDict(frozen=True)
 
-    source: str = Field(min_length=1)
-    identifier: str = Field(min_length=1)
+    message_id: NonBlankStr
+    platform: NonBlankStr
+    channel_id: NonBlankStr
+    sender: NonBlankStr
+    text: NonBlankStr
+    repository: str | None = None
+    received_at: UtcDatetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class ApprovalCallback(BaseModel):
+    """Normalized user button interaction emitted by any ChatOps adapter."""
+
+    model_config = ConfigDict(frozen=True)
+
+    action_id: NonBlankStr
+    actor: NonBlankStr
+    decision: Literal["approve", "dismiss"]
+    platform: NonBlankStr
+    callback_id: NonBlankStr
+
+
+class Citation(BaseModel):
+    """Evidence receipt linking a report claim to a verified MCP artifact."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: NonBlankStr
+    identifier: NonBlankStr
     url: str | None = None
     verified: bool = False
-
-    @field_validator("source", "identifier")
-    @classmethod
-    def _validate_non_blank(cls, value: str) -> str:
-        return _require_non_blank(value)
 
 
 class IncidentEvent(BaseModel):
@@ -115,63 +140,41 @@ class IncidentEvent(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    event_id: str = Field(min_length=1)
+    event_id: NonBlankStr
     source: IncidentSource
-    title: str = Field(min_length=1)
+    title: NonBlankStr
     summary: str
-    service: str = Field(min_length=1)
+    service: NonBlankStr
     repository: str | None = None
     channel_id: str | None = None
     requested_by: str | None = None
     raw_payload: dict[str, Any] = Field(default_factory=dict)
-    received_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-    @field_validator("event_id", "title", "service")
-    @classmethod
-    def _validate_non_blank(cls, value: str) -> str:
-        return _require_non_blank(value)
-
-    @field_validator("received_at")
-    @classmethod
-    def _validate_utc(cls, value: datetime) -> datetime:
-        return _ensure_utc(value)
+    received_at: UtcDatetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class ProposedAction(BaseModel):
-    """Candidate write action (e.g. create PR/MR) gated behind server-side HITL approval."""
+    """Candidate write action (e.g. create PR/MR) gated behind Human-in-the-Loop approval."""
 
     model_config = ConfigDict(frozen=True)
 
-    action_id: str = Field(min_length=1)
-    incident_id: str = Field(min_length=1)
-    tool_name: str = Field(min_length=1)
-    target_server: str = Field(min_length=1)
+    action_id: NonBlankStr
+    incident_id: NonBlankStr
+    tool_name: NonBlankStr
+    target_server: NonBlankStr
     risk: ActionRisk
-    description: str = Field(min_length=1)
+    description: NonBlankStr
     arguments: dict[str, Any] = Field(default_factory=dict)
-    idempotency_key: str = Field(min_length=1)
+    idempotency_key: NonBlankStr
     status: ApprovalStatus = ApprovalStatus.PENDING
 
-    @field_validator(
-        "action_id",
-        "incident_id",
-        "tool_name",
-        "target_server",
-        "description",
-        "idempotency_key",
-    )
-    @classmethod
-    def _validate_non_blank(cls, value: str) -> str:
-        return _require_non_blank(value)
 
-
-class RcaBrief(BaseModel):
+class InvestigationReport(BaseModel):
     """Structured investigation report with non-technical and technical summaries."""
 
     model_config = ConfigDict(frozen=True)
 
-    incident_id: str = Field(min_length=1)
-    root_cause_summary: str = Field(min_length=1)
+    incident_id: NonBlankStr
+    root_cause_summary: NonBlankStr
     non_technical_summary: str = ""
     technical_report: str = ""
     confidence: float = Field(ge=0.0, le=1.0)
@@ -179,33 +182,17 @@ class RcaBrief(BaseModel):
     proposed_actions: list[ProposedAction] = Field(default_factory=list[ProposedAction])
     degraded_sources: list[str] = Field(default_factory=list)
     skipped_optional_sources: list[str] = Field(default_factory=list)
-    injection_detected: bool = False
-
-    @field_validator("incident_id", "root_cause_summary")
-    @classmethod
-    def _validate_non_blank(cls, value: str) -> str:
-        return _require_non_blank(value)
 
 
 class AuditEntry(BaseModel):
-    """Append-only audit trail entry recording triage, approval, and execution events."""
+    """Append-only audit trail entry recording investigation, approval, and execution events."""
 
     model_config = ConfigDict(frozen=True)
 
-    entry_id: str = Field(min_length=1)
-    incident_id: str = Field(min_length=1)
+    entry_id: NonBlankStr
+    incident_id: NonBlankStr
     action_id: str | None = None
-    actor: str = Field(min_length=1)
-    event_type: str = Field(min_length=1)
+    actor: NonBlankStr
+    event_type: NonBlankStr
     detail: dict[str, Any] = Field(default_factory=dict)
-    recorded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
-
-    @field_validator("entry_id", "incident_id", "actor", "event_type")
-    @classmethod
-    def _validate_non_blank(cls, value: str) -> str:
-        return _require_non_blank(value)
-
-    @field_validator("recorded_at")
-    @classmethod
-    def _validate_utc(cls, value: datetime) -> datetime:
-        return _ensure_utc(value)
+    recorded_at: UtcDatetime = Field(default_factory=lambda: datetime.now(UTC))

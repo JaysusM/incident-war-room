@@ -2,51 +2,47 @@
 
 from collections.abc import Mapping
 
-from incident_warroom.adapters.base import ApprovalHandler
+from incident_warroom.adapters.base import ApprovalHandler, MessageHandler
 from incident_warroom.agent.telemetry import TriageTelemetry
-from incident_warroom.domain.models import McpServerHealth, ProposedAction, RcaBrief
+from incident_warroom.domain.models import InvestigationReport, McpServerHealth, ProposedAction
 
 
 class TelegramAdapter:
-    """Publishes RCA briefs to Telegram with inline `[Approve]` / `[Dismiss]` keyboards.
+    """Publishes investigation reports to Telegram with inline approval keyboards."""
 
-    Full `aiogram` v3 bot/dispatcher setup and callback routing will be implemented in Phase 4.
-    """
+    platform = "telegram"
 
     def __init__(
         self,
         *,
         bot_token: str,
         chat_id: int,
+        on_message: MessageHandler | None = None,
         on_approval: ApprovalHandler | None = None,
     ) -> None:
         self._bot_token = bot_token
         self._chat_id = chat_id
+        self._on_message = on_message
         self._on_approval = on_approval
 
-    @property
-    def platform(self) -> str:
-        """Return the canonical Telegram platform identifier."""
-        return "telegram"
-
-    async def post_brief(
+    async def post_report(
         self,
-        brief: RcaBrief,
+        report: InvestigationReport,
         *,
         server_health: Mapping[str, McpServerHealth],
         telemetry: TriageTelemetry,
     ) -> str:
-        """Send a formatted brief with inline keyboard buttons."""
-        raise NotImplementedError("Implemented in Phase 4")
+        """Send a formatted investigation report with inline keyboard buttons."""
+        raise NotImplementedError
 
     async def update_action_status(self, message_id: str, action: ProposedAction) -> None:
         """Edit the Telegram message markup to reflect the updated action state."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError
 
     async def start(self) -> None:
         """Start Telegram callback polling or webhook handling."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError
 
     async def stop(self) -> None:
         """Close the Telegram bot session cleanly."""
-        raise NotImplementedError("Implemented in Phase 4")
+        raise NotImplementedError

@@ -1,15 +1,284 @@
 # incident-warroom
 
-An internal, decoupled ChatOps bug-investigation and incident-triage engine built in Python 3.12+. A team member drops a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab repository + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and asks for **Human-in-the-Loop (HITL) approval** to open a Pull Request / Merge Request for developers to review.
+An internal, decoupled ChatOps bug-investigation and incident-triage engine built in Python 3.12+. A team member drops a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab repository + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and asks for **Human-in-the-Loop approval** to open a Pull Request / Merge Request for developers to review.
 
-> **Project Status:** Phase 1 complete and aligned to internal read-only investigation + HITL PR creation. See [PLAN.md](PLAN.md) for the 5-phase execution roadmap.
+> **Project Status:** Phase 1 complete and aligned to internal read-only investigation + Human-in-the-Loop PR creation. See [PLAN.md](PLAN.md) for the 5-phase execution roadmap and [AGENTS.md](AGENTS.md) for security guardrails.
 
 ## Design Principles
 
-- **Strictly Read-Only Investigation:** During triage, the agent can only read repository code, optional server logs (generic logs / Sentry / Linear), and optional database state. A server-side SQL guard blocks all mutating SQL (`INSERT`/`UPDATE`/`DELETE`/`DROP`/multi-statements), and write actions against `database` and `server_logs` are unconditionally forbidden.
-- **Dual-Audience Output + HITL PR Gate:** Every investigation produces a plain-English **Non-Technical Summary** (for support/PMs/stakeholders) and a grounded **Technical Report** (for developers), followed by an `[Approve Create PR]` / `[Dismiss]` gate backed by `AUTHORIZED_APPROVERS` RBAC and atomic SQLite CAS transitions.
-- **Offline-First Determinism:** 100% runnable and testable offline using fault-injecting mock MCP providers, deterministic `pydantic-ai` test models, and an in-memory ChatOps adapter. Live credentials are loaded strictly via `.env`.
+- **Strictly Read-Only Investigation & Write Allowlist:** During triage, the agent can only read repository code, optional server logs (generic logs / Sentry / Linear), and optional database state. Table/view-level PII isolation is enforced at the **Database & Database MCP RBAC layer** (least-privilege read-only role granted `SELECT` only on PII-free views), while `incident-warroom` denies all writes except PR/MR creation (`DEFAULT_ALLOWED_WRITE_TOOLS`) and runs a fast-fail `validate_readonly_sql` sanity guard.
+- **Dual-Audience Output + Human-in-the-Loop PR Gate:** Every investigation produces a plain-English **Non-Technical Summary** (for support/PMs/stakeholders) and a grounded **Technical Report** (for developers), followed by an `[Approve Create PR]` / `[Dismiss]` gate backed by `AUTHORIZED_APPROVERS` RBAC, protected CI/infra path blocking (`.gitlab-ci.yml`, `.github/workflows/**`, `Dockerfile*`, `*.tf`, `.env*`), and atomic SQLite CAS idempotency.
+- **Offline-First Determinism:** 100% runnable and testable offline using `OfflineFakeMcpServer`, deterministic `pydantic-ai` test models, and an in-memory ChatOps adapter. Live fine-grained tokens are loaded strictly via `.env`.
 - **Pluggable ChatOps:** Native `TelegramAdapter` (`aiogram` v3) and `DiscordAdapter` (`discord.py`), plus a generic `WebhookAdapter` (webhook-in / outbound-URL-out) so any channel can connect with minimal glue.
+
+## Architecture & Domain Model (Current State)
+
+Legend: solid-border implemented components reflect **Phase 1 + Scaffold**; dashed-border components are typed stubs scheduled for **Phases 2–4**.
+
+### System Architecture & Data Flow
+
+```mermaid
+flowchart TD
+    subgraph ChatOps["ChatOps & API Entrypoints"]
+        CHAT["ChatAdapter (Phase 4 stubs): TelegramAdapter, DiscordAdapter, WebhookAdapter, MemoryAdapter"]
+        API["FastAPI api/app.py (/health live, webhooks Phase 3)"]
+    end
+
+    subgraph Agent["Read-Only Investigation Agent (Phase 3 stubs)"]
+        TRIAGE["TriageOrchestrator (pydantic-ai, zero write tools)"]
+        CITE["CitationVerifier"]
+        TELEM["TelemetryTracker"]
+    end
+
+    subgraph MCP["Resilient Parallel MCP Layer (Phase 2 stubs)"]
+        REG["McpRegistry (concurrent fan-out)"]
+        RES["FailureCutoff + execute_with_resilience"]
+        MOCK["OfflineFakeMcpServer (fault simulation)"]
+        VCS["VCS MCP: github / gitlab (Read + Human-in-the-Loop PR/MR)"]
+        LOGS["Optional Logs MCP: server_logs / sentry / linear (Read-Only)"]
+        DB["Optional Database MCP: database (DB/MCP RBAC on PII-Free Views)"]
+    end
+
+    subgraph Core["Core Domain, Policy & Persistence (Phase 1 implemented)"]
+        CFG["Settings (config.py: offline | live)"]
+        GATE["ApprovalGateService (Human-in-the-Loop gate)"]
+        POL["AccessPolicy + Read-Only SQL Guard + Protected PR Paths + RBAC"]
+        STORE["SqliteApprovalStore + Alembic migrations/ (WAL, CAS idempotency, immutable audit_log)"]
+    end
+
+    CHAT & API -->|"InboundMessage / IncidentEvent"| TRIAGE
+    TRIAGE -->|"Read-only gather"| REG
+    REG --> RES
+    RES --> VCS & LOGS & DB
+    RES -.->|"WARROOM_MODE=offline"| MOCK
+    REG -->|"AggregatedContext"| TRIAGE
+    TRIAGE --> CITE & TELEM
+    TRIAGE -->|"InvestigationReport (Non-Technical + Technical) + PENDING ProposedAction"| GATE
+    GATE -->|"propose_action (server risk override)"| STORE
+    TRIAGE -->|"post_report + health badges + telemetry"| CHAT
+
+    CHAT -->|"ApprovalCallback (Approve / Dismiss)"| GATE
+    GATE -->|"RBAC + READ/WRITE + Protected Paths + SQL guard"| POL
+    GATE -->|"Atomic CAS + audit_log"| STORE
+    GATE -->|"APPROVED PR/MR only"| REG
+    REG -->|"create_pull_request / create_merge_request"| VCS
+    CFG -.-> API & POL & REG & STORE
+
+    classDef done fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px,color:#1b5e20
+    classDef stub fill:#f5f5f5,stroke:#757575,stroke-dasharray: 5 5,color:#424242
+
+    class CFG,GATE,POL,STORE done
+    class CHAT,TRIAGE,CITE,TELEM,REG,RES,MOCK,VCS,LOGS,DB stub
+```
+
+### Full Domain & Contract Class Model
+
+```mermaid
+classDiagram
+    direction LR
+
+    class ChatAdapter {
+        <<Protocol>>
+        +platform: str
+        +post_report(report, server_health, telemetry) str
+        +update_action_status(message_id, action) None
+        +start() None
+        +stop() None
+    }
+
+    class TelegramAdapter
+    class DiscordAdapter
+    class WebhookAdapter
+    class MemoryAdapter
+
+    ChatAdapter <|.. TelegramAdapter
+    ChatAdapter <|.. DiscordAdapter
+    ChatAdapter <|.. WebhookAdapter
+    ChatAdapter <|.. MemoryAdapter
+
+    class InboundMessage {
+        +message_id: str
+        +platform: str
+        +channel_id: str
+        +sender: str
+        +text: str
+        +repository: Optional~str~
+        +received_at: datetime
+    }
+
+    class ApprovalCallback {
+        +action_id: str
+        +actor: str
+        +decision: str
+        +platform: str
+        +callback_id: str
+    }
+
+    class IncidentEvent {
+        +event_id: str
+        +source: IncidentSource
+        +title: str
+        +summary: str
+        +service: str
+        +repository: Optional~str~
+        +channel_id: Optional~str~
+        +requested_by: Optional~str~
+        +raw_payload: dict
+        +received_at: datetime
+    }
+
+    class AggregatedContext {
+        +incident_id: str
+        +evidence: dict
+        +server_health: dict~str, McpServerHealth~
+        +degraded_servers: list~str~
+        +skipped_servers: list~str~
+        +latencies_ms: dict~str, float~
+    }
+
+    class InvestigationReport {
+        +incident_id: str
+        +root_cause_summary: str
+        +non_technical_summary: str
+        +technical_report: str
+        +confidence: float
+        +citations: list~Citation~
+        +proposed_actions: list~ProposedAction~
+        +degraded_sources: list~str~
+        +skipped_optional_sources: list~str~
+    }
+
+    class Citation {
+        +source: str
+        +identifier: str
+        +url: Optional~str~
+        +verified: bool
+    }
+
+    class ProposedAction {
+        +action_id: str
+        +incident_id: str
+        +tool_name: str
+        +target_server: str
+        +risk: ActionRisk
+        +description: str
+        +arguments: dict
+        +idempotency_key: str
+        +status: ApprovalStatus
+    }
+
+    class AuditEntry {
+        +entry_id: str
+        +incident_id: str
+        +action_id: Optional~str~
+        +actor: str
+        +event_type: str
+        +detail: dict
+        +recorded_at: datetime
+    }
+
+    class TriageResult {
+        +report: InvestigationReport
+        +telemetry: TriageTelemetry
+    }
+
+    class TriageTelemetry {
+        +incident_id: str
+        +model_name: str
+        +latency_ms: float
+        +input_tokens: int
+        +output_tokens: int
+        +estimated_cost_usd: float
+        +mcp_latencies_ms: dict
+    }
+
+    class AccessPolicy {
+        +authorized_approvers: frozenset~str~
+        +read_only_tools: frozenset
+        +allowed_write_tools: frozenset
+        +classify_tool(server, tool_name) ActionRisk
+        +is_authorized_approver(actor) bool
+        +evaluate_action(action, actor) PolicyDecision
+    }
+
+    class PolicyDecision {
+        +allowed: bool
+        +requires_human_approval: bool
+        +reason: str
+    }
+
+    class ApprovalStore {
+        <<Protocol>>
+        +initialize() None
+        +enqueue_action(action) ProposedAction
+        +get_action(action_id) Optional~ProposedAction~
+        +transition_action(action_id, expected, new, actor) ProposedAction
+        +append_audit(entry) None
+        +list_audit_entries(incident_id) list~AuditEntry~
+    }
+
+    class SqliteApprovalStore {
+        +db_path: Path
+    }
+
+    class ApprovalGateService {
+        +propose_action(action) ProposedAction
+        +approve(action_id, actor) ProposedAction
+        +dismiss(action_id, actor) ProposedAction
+        +handle_callback(callback) ProposedAction
+    }
+
+    class McpProvider {
+        <<Protocol>>
+        +server_name: McpServerName
+        +fetch_context(event) dict
+        +execute_tool(tool_name, arguments) dict
+    }
+
+    class OfflineFakeMcpServer {
+        +server_name: McpServerName
+    }
+
+    class McpRegistry {
+        +gather_incident_context(event) AggregatedContext
+        +execute_approved_action(action) dict
+    }
+
+    InvestigationReport *-- Citation
+    InvestigationReport *-- ProposedAction
+    TriageResult *-- InvestigationReport
+    TriageResult *-- TriageTelemetry
+    ApprovalStore <|.. SqliteApprovalStore
+    McpProvider <|.. OfflineFakeMcpServer
+    McpRegistry o-- McpProvider
+    McpRegistry --> AggregatedContext
+    AccessPolicy --> PolicyDecision
+    ApprovalGateService --> AccessPolicy
+    ApprovalGateService --> ApprovalStore
+    ApprovalGateService ..> ApprovalCallback : handles
+    SqliteApprovalStore --> ProposedAction
+    SqliteApprovalStore --> AuditEntry
+    ChatAdapter ..> InboundMessage
+    ChatAdapter ..> ApprovalCallback
+    ChatAdapter ..> InvestigationReport
+    IncidentEvent ..> AggregatedContext
+```
+
+### Human-in-the-Loop Action State Machine (`ApprovalStatus`)
+
+Enforced atomically by `VALID_APPROVAL_TRANSITIONS` and SQLite CAS (`BEGIN IMMEDIATE`) in `SqliteApprovalStore`:
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING : propose_action() / enqueue_action()
+    PENDING --> APPROVED : authorized approve()
+    PENDING --> DISMISSED : authorized dismiss()
+    APPROVED --> EXECUTED : executor succeeds (PR/MR created)
+    APPROVED --> FAILED : executor raises error
+    DISMISSED --> [*]
+    EXECUTED --> [*]
+    FAILED --> [*]
+```
 
 ## Quickstart
 
@@ -23,6 +292,14 @@ An internal, decoupled ChatOps bug-investigation and incident-triage engine buil
 ```bash
 cp .env.example .env
 uv sync
+```
+
+### Run Database Migrations (Alembic)
+
+```bash
+uv run alembic upgrade head       # apply migrations forward
+uv run alembic downgrade -1       # revert the last migration
+uv run alembic downgrade base     # revert all migrations
 ```
 
 ### Run Quality Gates

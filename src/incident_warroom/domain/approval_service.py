@@ -1,49 +1,32 @@
-"""Authoritative server-side HITL approval gate coordinating policy, store, and execution."""
+"""Server-side Human-in-the-Loop approval gate coordinating policy, store, and execution."""
 
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal, Protocol
+from typing import Any
 
+from incident_warroom.domain.errors import (
+    ActionNotFoundError,
+    DomainPolicyError,
+    UnauthorizedApproverError,
+)
 from incident_warroom.domain.models import (
     ActionRisk,
+    ApprovalCallback,
     ApprovalStatus,
     AuditEntry,
     ProposedAction,
 )
-from incident_warroom.domain.policy import (
-    AccessPolicy,
-    ActionNotFoundError,
-    UnauthorizedApproverError,
-)
+from incident_warroom.domain.policy import AccessPolicy
 from incident_warroom.storage.store import ApprovalStore
 
 type ActionExecutor = Callable[[ProposedAction], Awaitable[dict[str, Any]]]
 
 
-class DecisionCallback(Protocol):
-    """Structural contract matching `adapters.base.ApprovalCallback` without upward imports."""
-
-    @property
-    def action_id(self) -> str: ...
-
-    @property
-    def actor(self) -> str: ...
-
-    @property
-    def decision(self) -> Literal["approve", "dismiss"]: ...
-
-    @property
-    def platform(self) -> str: ...
-
-    @property
-    def callback_id(self) -> str: ...
-
-
 class ApprovalGateService:
-    """Single server-side HITL gate shared by FastAPI routes and ChatOps adapters.
+    """Single server-side Human-in-the-Loop gate shared by FastAPI routes and ChatOps adapters.
 
     Enforces:
-    - Server-side `READ`/`WRITE` risk classification on proposal ingestion.
+    - Server-side `READ`/`WRITE` risk classification and write-allowlist/path validation.
     - `AUTHORIZED_APPROVERS` RBAC verification before any state transition.
     - Atomic SQLite CAS transitions preventing double-approve or double-execute races.
     - Full append-only audit logging across proposals, denials, approvals, and outcomes.
@@ -61,7 +44,7 @@ class ApprovalGateService:
         self._executor = executor
 
     async def propose_action(self, action: ProposedAction) -> ProposedAction:
-        """Enforce server-side risk classification and enqueue an action as `PENDING`."""
+        """Validate policy/paths, enforce server-side risk, and enqueue as `PENDING`."""
         server_risk = self._policy.classify_tool(action.target_server, action.tool_name)
         effective_risk = (
             ActionRisk.WRITE
@@ -69,11 +52,9 @@ class ApprovalGateService:
             else ActionRisk.READ
         )
         normalized = action.model_copy(
-            update={
-                "risk": effective_risk,
-                "status": ApprovalStatus.PENDING,
-            }
+            update={"risk": effective_risk, "status": ApprovalStatus.PENDING}
         )
+        self._policy.validate_action_policy(normalized)
         return await self._store.enqueue_action(normalized)
 
     async def approve(
@@ -83,10 +64,22 @@ class ApprovalGateService:
         actor: str,
         metadata: dict[str, Any] | None = None,
     ) -> ProposedAction:
-        """Authorize, transition `PENDING -> APPROVED`, execute, and finalize state."""
+        """Validate policy & RBAC, transition `PENDING -> APPROVED`, execute, and finalize."""
         action = await self._store.get_action(action_id)
         if action is None:
             raise ActionNotFoundError(action_id)
+
+        try:
+            self._policy.validate_action_policy(action)
+        except DomainPolicyError as exc:
+            await self._record_denial(
+                action=action,
+                actor=actor,
+                event_type="approval_denied",
+                reason=str(exc),
+                metadata=metadata,
+            )
+            raise
 
         decision = self._policy.evaluate_action(action, actor=actor)
         if not decision.allowed:
@@ -119,10 +112,7 @@ class ApprovalGateService:
                 expected_status=ApprovalStatus.APPROVED,
                 new_status=ApprovalStatus.FAILED,
                 actor=actor,
-                detail={
-                    "error": str(exc),
-                    "error_type": type(exc).__name__,
-                },
+                detail={"error": str(exc), "error_type": type(exc).__name__},
             )
 
         return await self._store.transition_action(
@@ -154,11 +144,7 @@ class ApprovalGateService:
                 reason=reason,
                 metadata=metadata,
             )
-            raise UnauthorizedApproverError(
-                actor=actor,
-                action_id=action_id,
-                reason=reason,
-            )
+            raise UnauthorizedApproverError(actor=actor, action_id=action_id, reason=reason)
 
         return await self._store.transition_action(
             action_id,
@@ -168,23 +154,15 @@ class ApprovalGateService:
             detail=metadata,
         )
 
-    async def handle_callback(self, callback: DecisionCallback) -> ProposedAction:
-        """Route a platform-agnostic ChatOps callback into the HITL gate."""
+    async def handle_callback(self, callback: ApprovalCallback) -> ProposedAction:
+        """Route a platform-agnostic ChatOps callback into the Human-in-the-Loop gate."""
         metadata: dict[str, Any] = {
             "platform": callback.platform,
             "callback_id": callback.callback_id,
         }
         if callback.decision == "approve":
-            return await self.approve(
-                callback.action_id,
-                actor=callback.actor,
-                metadata=metadata,
-            )
-        return await self.dismiss(
-            callback.action_id,
-            actor=callback.actor,
-            metadata=metadata,
-        )
+            return await self.approve(callback.action_id, actor=callback.actor, metadata=metadata)
+        return await self.dismiss(callback.action_id, actor=callback.actor, metadata=metadata)
 
     async def _record_denial(
         self,
@@ -195,9 +173,7 @@ class ApprovalGateService:
         reason: str,
         metadata: dict[str, Any] | None,
     ) -> None:
-        detail: dict[str, Any] = {"reason": reason}
-        if metadata:
-            detail.update(metadata)
+        detail: dict[str, Any] = {"reason": reason, **(metadata or {})}
         await self._store.append_audit(
             AuditEntry(
                 entry_id=f"aud-{uuid.uuid4().hex}",

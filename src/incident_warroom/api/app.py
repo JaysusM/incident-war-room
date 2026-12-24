@@ -26,7 +26,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(
         title="incident-warroom",
         version=__version__,
-        description="Decoupled ChatOps incident-triage engine with server-side HITL gates.",
+        description=(
+            "Decoupled ChatOps bug-investigation engine with server-side "
+            "Human-in-the-Loop approval gates."
+        ),
     )
 
     @application.get("/health", response_model=HealthResponse, tags=["system"])
@@ -41,20 +44,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @application.post("/webhooks/github", tags=["webhooks"])
     async def github_webhook(payload: dict[str, Any]) -> dict[str, str]:
-        """Ingest GitHub incident/deployment webhooks (implemented in Phase 3)."""
+        """Ingest GitHub incident/deployment webhooks."""
         _ = payload
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="GitHub webhook ingestion is scheduled for Phase 3.",
+            detail="GitHub webhook ingestion is not implemented yet.",
         )
 
     @application.post("/webhooks/sentry", tags=["webhooks"])
     async def sentry_webhook(payload: dict[str, Any]) -> dict[str, str]:
-        """Ingest Sentry issue alert webhooks (implemented in Phase 3)."""
+        """Ingest Sentry issue alert webhooks."""
         _ = payload
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="Sentry webhook ingestion is scheduled for Phase 3.",
+            detail="Sentry webhook ingestion is not implemented yet.",
         )
 
     return application

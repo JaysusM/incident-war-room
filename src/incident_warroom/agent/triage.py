@@ -1,37 +1,35 @@
-"""Pydantic AI triage orchestrator and deterministic citation grounding stubs."""
+"""Pydantic AI investigation orchestrator and deterministic citation grounding stubs."""
 
 from pydantic import BaseModel, ConfigDict
 
 from incident_warroom.agent.telemetry import TriageTelemetry
-from incident_warroom.domain.models import Citation, IncidentEvent, RcaBrief
+from incident_warroom.domain.models import Citation, IncidentEvent, InvestigationReport
 from incident_warroom.mcp.registry import AggregatedContext
 
 
 class TriageResult(BaseModel):
-    """Combined structured RCA brief and observability metrics for a triage run."""
+    """Combined structured investigation report and observability metrics for a run."""
 
     model_config = ConfigDict(frozen=True)
 
-    brief: RcaBrief
+    report: InvestigationReport
     telemetry: TriageTelemetry
 
 
 class CitationVerifier:
-    """Deterministically verifies that LLM-cited IDs/SHAs exist in raw MCP context.
-
-    Full extraction and grounding logic will be implemented in Phase 3.
-    """
+    """Deterministically verifies that LLM-cited IDs/SHAs exist in raw MCP context."""
 
     def verify(self, citations: list[Citation], context: AggregatedContext) -> list[Citation]:
         """Mark citations as verified only when backed by evidence in `context`."""
-        raise NotImplementedError("Implemented in Phase 3")
+        raise NotImplementedError
 
 
 class TriageOrchestrator:
-    """Runs structured `pydantic-ai` triage with prompt-injection containment.
+    """Runs read-only `pydantic-ai` investigation triage.
 
-    Untrusted webhook payloads are strictly isolated as data and can never bypass
-    the server-side HITL approval queue. Full implementation lands in Phase 3.
+    The agent holds zero write tools; untrusted chat, repo, log, and DB payloads
+    are strictly isolated as data and can never bypass the server-side
+    Human-in-the-Loop approval gate.
     """
 
     async def triage(
@@ -39,5 +37,5 @@ class TriageOrchestrator:
         event: IncidentEvent,
         context: AggregatedContext,
     ) -> TriageResult:
-        """Produce a grounded `RcaBrief` and telemetry record for `event`."""
-        raise NotImplementedError("Implemented in Phase 3")
+        """Produce a grounded `InvestigationReport` and telemetry record for `event`."""
+        raise NotImplementedError
