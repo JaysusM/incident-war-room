@@ -43,11 +43,9 @@ class Settings(BaseSettings):
     # Server-side Human-in-the-Loop RBAC allowlist (comma-separated actor IDs)
     authorized_approvers: str = Field(default="")
 
-    # LLM & telemetry pricing (auto-detected per model via genai-prices; optional overrides)
+    # LLM configuration (token pricing is computed automatically via genai-prices)
     llm_model: str = "test"
     llm_max_tool_requests: int = Field(default=12, ge=1)
-    llm_cost_per_1k_input_usd: float | None = None
-    llm_cost_per_1k_output_usd: float | None = None
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
@@ -89,13 +87,7 @@ class Settings(BaseSettings):
     telegram_chat_id: int | None = None
     webhook_adapter_outbound_url: str | None = None
 
-    @field_validator(
-        "llm_cost_per_1k_input_usd",
-        "llm_cost_per_1k_output_usd",
-        "discord_channel_id",
-        "telegram_chat_id",
-        mode="before",
-    )
+    @field_validator("discord_channel_id", "telegram_chat_id", mode="before")
     @classmethod
     def _empty_str_to_none(cls, value: object) -> object:
         """Treat blank `.env` values (e.g. `DISCORD_CHANNEL_ID=`) as `None`."""

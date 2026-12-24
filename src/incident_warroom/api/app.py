@@ -378,10 +378,7 @@ def build_default_container(settings: Settings) -> AppContainer:
         policy=policy,
         resilience_config=resilience,
     )
-    telemetry = TelemetryTracker(
-        cost_per_1k_input_usd=settings.llm_cost_per_1k_input_usd,
-        cost_per_1k_output_usd=settings.llm_cost_per_1k_output_usd,
-    )
+    telemetry = TelemetryTracker()
     model_name = "test" if settings.warroom_mode is RuntimeMode.OFFLINE else settings.llm_model
     orchestrator = TriageOrchestrator(
         model=model_name,

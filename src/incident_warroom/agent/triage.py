@@ -232,9 +232,13 @@ class TriageOrchestrator:
         policy: AccessPolicy | None = None,
         max_tool_requests: int = 12,
     ) -> None:
-        resolved_model: Model | str = (
-            _default_offline_model() if model is None or model == "test" else model
-        )
+        resolved_model: Model | str
+        if model is None or model == "test":
+            resolved_model = _default_offline_model()
+        elif isinstance(model, str) and model.strip().startswith("google-gla:"):
+            resolved_model = f"google:{model.strip().removeprefix('google-gla:')}"
+        else:
+            resolved_model = model
         self._resolved_model = resolved_model
         self._model_name = (
             resolved_model
