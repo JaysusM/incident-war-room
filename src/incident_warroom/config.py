@@ -77,7 +77,7 @@ class Settings(BaseSettings):
     database_mcp_command: str | None = None
 
     # MCP resilience defaults (timeouts, retries, and failure cutoff cooldown)
-    mcp_timeout_seconds: float = 5.0
+    mcp_timeout_seconds: float = 15.0
     mcp_max_retries: int = 2
     mcp_cutoff_failure_threshold: int = 3
     mcp_cutoff_reset_seconds: float = 30.0

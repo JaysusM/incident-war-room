@@ -5,7 +5,7 @@ import os
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, cast
 
 import httpx2
@@ -45,13 +45,13 @@ class BaseMcpClient(ABC):
         self._policy = policy or AccessPolicy(authorized_approvers=frozenset())
 
     @abstractmethod
-    def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+    def _open_session(self) -> AbstractAsyncContextManager[mcp.ClientSession]:
         """Open and initialize an MCP `ClientSession` over the concrete transport."""
 
     async def list_tools(self) -> list[McpToolDescriptor]:
         """Discover advertised tools and annotations from the MCP server."""
         try:
-            async with self._session() as session:
+            async with self._open_session() as session:
                 listed = await session.list_tools()
         except mcp.RequestTimeoutError as exc:
             raise McpTimeoutError(self.server_name.value, str(exc)) from exc
@@ -95,7 +95,7 @@ class BaseMcpClient(ABC):
     async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """Execute a tool call against the MCP server."""
         try:
-            async with self._session() as session:
+            async with self._open_session() as session:
                 raw_result = await session.call_tool(
                     tool_name,
                     arguments,
@@ -113,15 +113,6 @@ class BaseMcpClient(ABC):
             raise self._classify_generic_error(exc) from exc
 
         return self.normalize_tool_result(raw_result)
-
-    @asynccontextmanager
-    async def _session(self) -> AsyncGenerator[mcp.ClientSession]:
-        generator = self._open_session()
-        try:
-            session = await anext(generator)
-            yield session
-        finally:
-            await generator.aclose()
 
     def normalize_tool_descriptor(self, tool: Tool) -> McpToolDescriptor:
         """Convert an MCP v2 `Tool` into a domain `McpToolDescriptor`."""
@@ -212,6 +203,7 @@ class LiveMcpClient(BaseMcpClient):
             return {"Authorization": f"Bearer {self._bearer_token}"}
         return {}
 
+    @asynccontextmanager
     async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
         async with (
             httpx2.AsyncClient(headers=self._headers()) as http_client,
@@ -285,6 +277,7 @@ class StdioMcpClient(BaseMcpClient):
             env=merged_env,
         )
 
+    @asynccontextmanager
     async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
         params = self.build_server_params()
         async with (
