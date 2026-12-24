@@ -1,10 +1,16 @@
-"""Live MCP SDK v2 client adapter implementing `McpProvider` over Streamable HTTP."""
+"""Live MCP SDK v2 client adapters implementing `McpProvider` over HTTP or stdio."""
 
 import json
+import os
+import shlex
+from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator, Mapping
+from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import httpx2
 import mcp
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import CallToolResult, TextContent, Tool
 
@@ -22,47 +28,30 @@ from incident_warroom.mcp.errors import (
 from incident_warroom.mcp.schemas import McpServerName
 
 
-class LiveMcpClient:
-    """Live `mcp` v2 SDK client wrapper instantiated only when `WARROOM_MODE=live`."""
+class BaseMcpClient(ABC):
+    """Shared MCP SDK v2 session, normalization, and error-classification base class."""
 
     def __init__(
         self,
         *,
         server_name: McpServerName,
-        url: str,
-        bearer_token: str | None = None,
         context_tool_name: str | None = None,
         read_timeout_seconds: float = 5.0,
         policy: AccessPolicy | None = None,
     ) -> None:
         self.server_name = server_name
-        self.url = url
-        self._bearer_token = bearer_token
         self._context_tool_name = context_tool_name
         self._read_timeout_seconds = read_timeout_seconds
         self._policy = policy or AccessPolicy(authorized_approvers=frozenset())
 
-    def _headers(self) -> dict[str, str]:
-        if self._bearer_token:
-            return {"Authorization": f"Bearer {self._bearer_token}"}
-        return {}
+    @abstractmethod
+    def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+        """Open and initialize an MCP `ClientSession` over the concrete transport."""
 
     async def list_tools(self) -> list[McpToolDescriptor]:
-        """Discover advertised tools and annotations from the remote MCP server."""
+        """Discover advertised tools and annotations from the MCP server."""
         try:
-            async with (
-                httpx2.AsyncClient(headers=self._headers()) as http_client,
-                streamable_http_client(self.url, http_client=http_client) as (
-                    read_stream,
-                    write_stream,
-                ),
-                mcp.ClientSession(
-                    read_stream,
-                    write_stream,
-                    read_timeout_seconds=self._read_timeout_seconds,
-                ) as session,
-            ):
-                await session.initialize()
+            async with self._session() as session:
                 listed = await session.list_tools()
         except mcp.RequestTimeoutError as exc:
             raise McpTimeoutError(self.server_name.value, str(exc)) from exc
@@ -104,21 +93,9 @@ class LiveMcpClient:
         return await self.execute_tool(tool_name, arguments)
 
     async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Execute a tool call against the remote MCP server via Streamable HTTP."""
+        """Execute a tool call against the MCP server."""
         try:
-            async with (
-                httpx2.AsyncClient(headers=self._headers()) as http_client,
-                streamable_http_client(self.url, http_client=http_client) as (
-                    read_stream,
-                    write_stream,
-                ),
-                mcp.ClientSession(
-                    read_stream,
-                    write_stream,
-                    read_timeout_seconds=self._read_timeout_seconds,
-                ) as session,
-            ):
-                await session.initialize()
+            async with self._session() as session:
                 raw_result = await session.call_tool(
                     tool_name,
                     arguments,
@@ -136,6 +113,15 @@ class LiveMcpClient:
             raise self._classify_generic_error(exc) from exc
 
         return self.normalize_tool_result(raw_result)
+
+    @asynccontextmanager
+    async def _session(self) -> AsyncGenerator[mcp.ClientSession]:
+        generator = self._open_session()
+        try:
+            session = await anext(generator)
+            yield session
+        finally:
+            await generator.aclose()
 
     def normalize_tool_descriptor(self, tool: Tool) -> McpToolDescriptor:
         """Convert an MCP v2 `Tool` into a domain `McpToolDescriptor`."""
@@ -197,3 +183,117 @@ class LiveMcpClient:
         if isinstance(status_code, int) and 400 <= status_code < 500:
             return McpClientError(self.server_name.value, str(exc), status_code=status_code)
         return McpServerError(self.server_name.value, str(exc))
+
+
+class LiveMcpClient(BaseMcpClient):
+    """Live `mcp` v2 SDK client wrapper over Streamable HTTP (`WARROOM_MODE=live`)."""
+
+    def __init__(
+        self,
+        *,
+        server_name: McpServerName,
+        url: str,
+        bearer_token: str | None = None,
+        context_tool_name: str | None = None,
+        read_timeout_seconds: float = 5.0,
+        policy: AccessPolicy | None = None,
+    ) -> None:
+        super().__init__(
+            server_name=server_name,
+            context_tool_name=context_tool_name,
+            read_timeout_seconds=read_timeout_seconds,
+            policy=policy,
+        )
+        self.url = url
+        self._bearer_token = bearer_token
+
+    def _headers(self) -> dict[str, str]:
+        if self._bearer_token:
+            return {"Authorization": f"Bearer {self._bearer_token}"}
+        return {}
+
+    async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+        async with (
+            httpx2.AsyncClient(headers=self._headers()) as http_client,
+            streamable_http_client(self.url, http_client=http_client) as (
+                read_stream,
+                write_stream,
+            ),
+            mcp.ClientSession(
+                read_stream,
+                write_stream,
+                read_timeout_seconds=self._read_timeout_seconds,
+            ) as session,
+        ):
+            await session.initialize()
+            yield session
+
+
+class StdioMcpClient(BaseMcpClient):
+    """Live `mcp` v2 SDK client wrapper over local `stdio` subprocess transport."""
+
+    def __init__(
+        self,
+        *,
+        server_name: McpServerName,
+        command: str,
+        args: list[str] | None = None,
+        env: Mapping[str, str] | None = None,
+        context_tool_name: str | None = None,
+        read_timeout_seconds: float = 10.0,
+        policy: AccessPolicy | None = None,
+    ) -> None:
+        super().__init__(
+            server_name=server_name,
+            context_tool_name=context_tool_name,
+            read_timeout_seconds=read_timeout_seconds,
+            policy=policy,
+        )
+        self.command = command
+        self.args = list(args or [])
+        self._extra_env = dict(env or {})
+
+    @classmethod
+    def from_command_line(
+        cls,
+        *,
+        server_name: McpServerName,
+        command_line: str,
+        env: Mapping[str, str] | None = None,
+        read_timeout_seconds: float = 10.0,
+        policy: AccessPolicy | None = None,
+    ) -> "StdioMcpClient":
+        """Parse a shell-style command string (e.g. `npx -y @org/mcp`) into a client."""
+        tokens = shlex.split(command_line)
+        if not tokens:
+            raise ValueError(f"Empty MCP stdio command for server '{server_name.value}'.")
+        return cls(
+            server_name=server_name,
+            command=tokens[0],
+            args=tokens[1:],
+            env=env,
+            read_timeout_seconds=read_timeout_seconds,
+            policy=policy,
+        )
+
+    def build_server_params(self) -> StdioServerParameters:
+        """Build `StdioServerParameters` preserving current PATH/HOME plus extra env vars."""
+        merged_env = {**os.environ, **self._extra_env} if self._extra_env else None
+        return StdioServerParameters(
+            command=self.command,
+            args=self.args,
+            env=merged_env,
+        )
+
+    async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+        params = self.build_server_params()
+        async with (
+            stdio_client(params) as (read_stream, write_stream),
+            mcp.ClientSession(
+                read_stream,
+                write_stream,
+                read_timeout_seconds=self._read_timeout_seconds,
+            ) as session,
+        ):
+            await session.initialize()
+            yield session

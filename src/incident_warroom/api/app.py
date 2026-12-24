@@ -11,6 +11,9 @@ from fastapi import FastAPI, HTTPException, Request, status
 
 from incident_warroom import __version__
 from incident_warroom.adapters.base import ChatAdapter
+from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.telegram_adapter import TelegramAdapter
+from incident_warroom.adapters.webhook_adapter import WebhookAdapter
 from incident_warroom.agent.telemetry import TelemetryTracker
 from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.api.schemas import (
@@ -36,9 +39,17 @@ from incident_warroom.domain.errors import (
     ProtectedPathError,
     UnauthorizedApproverError,
 )
-from incident_warroom.domain.models import ApprovalCallback, IncidentEvent, ProposedAction
+from incident_warroom.domain.models import (
+    ApprovalCallback,
+    InboundMessage,
+    IncidentEvent,
+    IncidentSource,
+    InvestigationReport,
+    McpServerHealth,
+    ProposedAction,
+)
 from incident_warroom.domain.policy import AccessPolicy
-from incident_warroom.mcp.clients import LiveMcpClient
+from incident_warroom.mcp.clients import LiveMcpClient, StdioMcpClient
 from incident_warroom.mcp.errors import McpToolDiscoveryError
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpRegistry
@@ -46,9 +57,26 @@ from incident_warroom.mcp.schemas import McpProvider, McpServerName, ResilienceC
 from incident_warroom.storage.store import SqliteApprovalStore
 
 
+def _inbound_message_to_event(message: InboundMessage) -> IncidentEvent:
+    first_line = message.text.splitlines()[0].strip() if message.text.splitlines() else message.text
+    title = (first_line or "Reported incident")[:160]
+    return IncidentEvent(
+        event_id=f"{message.platform}-{message.message_id}",
+        source=IncidentSource.CHAT,
+        title=title,
+        summary=message.text,
+        service=message.repository or "unspecified-service",
+        repository=message.repository,
+        channel_id=message.channel_id,
+        requested_by=message.sender,
+        raw_payload=message.model_dump(mode="json"),
+        received_at=message.received_at,
+    )
+
+
 @dataclass
 class AppContainer:
-    """Application dependency container shared across FastAPI routes."""
+    """Application dependency container shared across FastAPI routes and ChatOps adapters."""
 
     settings: Settings
     store: SqliteApprovalStore
@@ -57,7 +85,55 @@ class AppContainer:
     orchestrator: TriageOrchestrator
     approval_gate: ApprovalGateService
     adapter: ChatAdapter | None = None
+    adapters: list[ChatAdapter] = field(default_factory=list[ChatAdapter])
     _initialized: bool = field(default=False, init=False, repr=False)
+    _action_messages: dict[str, list[tuple[ChatAdapter, str]]] = field(
+        default_factory=dict[str, list[tuple[ChatAdapter, str]]],
+        init=False,
+        repr=False,
+    )
+
+    @property
+    def all_adapters(self) -> list[ChatAdapter]:
+        """Return deduplicated configured adapters preserving insertion order."""
+        combined: list[ChatAdapter] = []
+        if self.adapter is not None:
+            combined.append(self.adapter)
+        for item in self.adapters:
+            if item not in combined:
+                combined.append(item)
+        return combined
+
+    def bind_adapter_handlers(self) -> None:
+        """Bind inbound message and approval handlers onto configured live adapters."""
+        for adapter in self.all_adapters:
+            if isinstance(adapter, (TelegramAdapter, DiscordAdapter, WebhookAdapter)):
+
+                async def _on_message(
+                    msg: InboundMessage,
+                    *,
+                    bound_adapter: ChatAdapter = adapter,
+                ) -> InvestigationReport:
+                    return await self.handle_inbound_message(msg, source_adapter=bound_adapter)
+
+                skip_self = (
+                    adapter if isinstance(adapter, (TelegramAdapter, DiscordAdapter)) else None
+                )
+
+                async def _on_approval(
+                    callback: ApprovalCallback,
+                    *,
+                    skip_adapter: ChatAdapter | None = skip_self,
+                ) -> ProposedAction:
+                    return await self.handle_approval_callback(
+                        callback,
+                        skip_adapter=skip_adapter,
+                    )
+
+                adapter.set_handlers(
+                    on_message=_on_message,
+                    on_approval=_on_approval,
+                )
 
     async def ensure_initialized(self) -> None:
         """Idempotently initialize SQLite storage via Alembic migrations."""
@@ -65,31 +141,89 @@ class AppContainer:
             await self.store.initialize()
             self._initialized = True
 
-    async def run_investigation(self, event: IncidentEvent) -> InvestigationResponse:
-        """Execute read-only MCP gather -> triage -> enqueue pending PRs -> publish report."""
+    async def startup(self) -> None:
+        """Initialize persistence and start all configured ChatOps adapters."""
         await self.ensure_initialized()
-        context = await self.registry.gather_incident_context(event)
-        result = await self.orchestrator.triage(event, context)
+        self.bind_adapter_handlers()
+        for adapter in self.all_adapters:
+            await adapter.start()
+
+    async def shutdown(self) -> None:
+        """Gracefully stop all configured ChatOps adapters."""
+        for adapter in self.all_adapters:
+            await adapter.stop()
+
+    async def handle_inbound_message(
+        self,
+        message: InboundMessage,
+        *,
+        source_adapter: ChatAdapter | None = None,
+    ) -> InvestigationReport:
+        """Investigate an inbound chat message and publish the dual report back to chat."""
+        event = _inbound_message_to_event(message)
+        response = await self.run_investigation(event, target_adapter=source_adapter)
+        return response.report
+
+    async def handle_approval_callback(
+        self,
+        callback: ApprovalCallback,
+        *,
+        skip_adapter: ChatAdapter | None = None,
+    ) -> ProposedAction:
+        """Route an approval decision through `ApprovalGateService` and update tracked messages."""
+        await self.ensure_initialized()
+        resolved = await self.approval_gate.handle_callback(callback)
+        tracked = self._action_messages.get(resolved.action_id, [])
+        for adapter, message_id in tracked:
+            if adapter is not skip_adapter:
+                await adapter.update_action_status(message_id, resolved)
+        return resolved
+
+    async def run_investigation(
+        self,
+        event: IncidentEvent,
+        *,
+        target_adapter: ChatAdapter | None = None,
+    ) -> InvestigationResponse:
+        """Execute read-only MCP investigation -> enqueue pending PRs -> publish report."""
+        await self.ensure_initialized()
+        if self.settings.warroom_mode is RuntimeMode.LIVE:
+            result = await self.orchestrator.investigate_with_discovery(event, self.registry)
+            server_health: dict[str, McpServerHealth] = dict(result.server_health)
+        else:
+            context = await self.registry.gather_incident_context(event)
+            result = await self.orchestrator.triage(event, context)
+            server_health = dict(context.server_health)
 
         pending_ids: list[str] = []
         for action in result.report.proposed_actions:
             persisted = await self.approval_gate.propose_action(action)
             pending_ids.append(persisted.action_id)
 
-        if self.adapter is not None:
-            await self.adapter.post_report(
+        recipients = [target_adapter] if target_adapter is not None else self.all_adapters
+        for adapter in recipients:
+            message_id = await adapter.post_report(
                 result.report,
-                server_health=context.server_health,
+                server_health=server_health,
                 telemetry=result.telemetry,
             )
+            for action_id in pending_ids:
+                self._action_messages.setdefault(action_id, []).append((adapter, message_id))
 
         return InvestigationResponse(
             incident_id=event.event_id,
             report=result.report,
-            server_health=context.server_health,
+            server_health=server_health,
             pending_action_ids=pending_ids,
             telemetry=result.telemetry,
         )
+
+
+def _secret_value(secret: Any) -> str | None:
+    if secret is None:
+        return None
+    value = str(secret.get_secret_value()).strip()
+    return value or None
 
 
 def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServerName, McpProvider]:
@@ -105,45 +239,132 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
             ),
         }
 
-    providers: dict[McpServerName, McpProvider] = {}
-    live_specs: list[tuple[McpServerName, str | None, str | None]] = [
+    github_token = _secret_value(settings.github_token)
+    gitlab_token = _secret_value(settings.gitlab_token)
+    sentry_token = _secret_value(settings.sentry_auth_token)
+    linear_key = _secret_value(settings.linear_api_key)
+
+    live_specs: list[tuple[McpServerName, str | None, str | None, str | None, dict[str, str]]] = [
         (
             McpServerName.GITHUB,
             settings.github_mcp_url,
-            settings.github_token.get_secret_value() if settings.github_token else None,
+            settings.github_mcp_command,
+            github_token,
+            (
+                {
+                    "GITHUB_PERSONAL_ACCESS_TOKEN": github_token,
+                    "GITHUB_TOKEN": github_token,
+                }
+                if github_token
+                else {}
+            ),
         ),
         (
             McpServerName.GITLAB,
             settings.gitlab_mcp_url,
-            settings.gitlab_token.get_secret_value() if settings.gitlab_token else None,
+            settings.gitlab_mcp_command,
+            gitlab_token,
+            (
+                {
+                    "GITLAB_PERSONAL_ACCESS_TOKEN": gitlab_token,
+                    "GITLAB_TOKEN": gitlab_token,
+                }
+                if gitlab_token
+                else {}
+            ),
         ),
-        (McpServerName.SERVER_LOGS, settings.server_logs_mcp_url, None),
+        (
+            McpServerName.SERVER_LOGS,
+            settings.server_logs_mcp_url,
+            settings.server_logs_mcp_command,
+            None,
+            {},
+        ),
         (
             McpServerName.SENTRY,
             settings.sentry_mcp_url,
-            settings.sentry_auth_token.get_secret_value() if settings.sentry_auth_token else None,
+            settings.sentry_mcp_command,
+            sentry_token,
+            {
+                **({"SENTRY_AUTH_TOKEN": sentry_token} if sentry_token else {}),
+                **({"SENTRY_ORG": settings.sentry_org} if settings.sentry_org else {}),
+            },
         ),
         (
             McpServerName.LINEAR,
             settings.linear_mcp_url,
-            settings.linear_api_key.get_secret_value() if settings.linear_api_key else None,
+            settings.linear_mcp_command,
+            linear_key,
+            {"LINEAR_API_KEY": linear_key} if linear_key else {},
         ),
-        (McpServerName.DATABASE, settings.database_mcp_url, None),
+        (
+            McpServerName.DATABASE,
+            settings.database_mcp_url,
+            settings.database_mcp_command,
+            None,
+            {},
+        ),
     ]
-    for server_name, url, token in live_specs:
-        if url:
+
+    providers: dict[McpServerName, McpProvider] = {}
+    for server_name, url, command, token, child_env in live_specs:
+        if url and url.strip():
             providers[server_name] = LiveMcpClient(
                 server_name=server_name,
-                url=url,
+                url=url.strip(),
                 bearer_token=token,
+                read_timeout_seconds=settings.mcp_timeout_seconds,
+                policy=policy,
+            )
+        elif command and command.strip():
+            providers[server_name] = StdioMcpClient.from_command_line(
+                server_name=server_name,
+                command_line=command.strip(),
+                env=child_env,
                 read_timeout_seconds=settings.mcp_timeout_seconds,
                 policy=policy,
             )
     return providers
 
 
+def _build_adapters(settings: Settings) -> list[ChatAdapter]:
+    if settings.warroom_mode is RuntimeMode.OFFLINE:
+        return []
+
+    adapters: list[ChatAdapter] = []
+    telegram_token = _secret_value(settings.telegram_bot_token)
+    if telegram_token and settings.telegram_chat_id is not None:
+        adapters.append(
+            TelegramAdapter(
+                bot_token=telegram_token,
+                chat_id=settings.telegram_chat_id,
+            )
+        )
+
+    discord_token = _secret_value(settings.discord_bot_token)
+    if discord_token and settings.discord_channel_id is not None:
+        adapters.append(
+            DiscordAdapter(
+                bot_token=discord_token,
+                channel_id=settings.discord_channel_id,
+            )
+        )
+
+    if settings.webhook_adapter_outbound_url and settings.webhook_adapter_outbound_url.strip():
+        adapters.append(
+            WebhookAdapter(
+                outbound_url=settings.webhook_adapter_outbound_url.strip(),
+                secret=_secret_value(settings.chat_webhook_secret),
+            )
+        )
+    return adapters
+
+
 def build_default_container(settings: Settings) -> AppContainer:
     """Assemble the default `AppContainer` for offline or live execution."""
+    if settings.warroom_mode is RuntimeMode.LIVE:
+        settings.apply_llm_api_keys()
+
     policy = AccessPolicy(authorized_approvers=settings.approver_allowlist)
     store = SqliteApprovalStore(settings.database_path)
     resilience = ResilienceConfig(
@@ -166,20 +387,25 @@ def build_default_container(settings: Settings) -> AppContainer:
         model=model_name,
         telemetry_tracker=telemetry,
         policy=policy,
+        max_tool_requests=settings.llm_max_tool_requests,
     )
     approval_gate = ApprovalGateService(
         policy=policy,
         store=store,
         executor=registry.execute_approved_action,
     )
-    return AppContainer(
+    adapters = _build_adapters(settings)
+    container = AppContainer(
         settings=settings,
         store=store,
         policy=policy,
         registry=registry,
         orchestrator=orchestrator,
         approval_gate=approval_gate,
+        adapters=adapters,
     )
+    container.bind_adapter_handlers()
+    return container
 
 
 def _parse_json_dict(body: bytes) -> dict[str, Any]:
@@ -210,8 +436,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-        await resolved_container.ensure_initialized()
-        yield
+        await resolved_container.startup()
+        try:
+            yield
+        finally:
+            await resolved_container.shutdown()
 
     application = FastAPI(
         title="incident-warroom",
@@ -223,6 +452,15 @@ def create_app(
         lifespan=lifespan,
     )
     application.state.container = resolved_container
+
+    async def _run_or_503(event: IncidentEvent) -> InvestigationResponse:
+        try:
+            return await resolved_container.run_investigation(event)
+        except McpToolDiscoveryError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
 
     @application.get("/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
@@ -242,13 +480,7 @@ def create_app(
     async def create_investigation(payload: ManualInvestigationRequest) -> InvestigationResponse:
         """Run a read-only bug investigation from a direct API request."""
         event = normalize_manual_investigation(payload)
-        try:
-            return await resolved_container.run_investigation(event)
-        except McpToolDiscoveryError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=str(exc),
-            ) from exc
+        return await _run_or_503(event)
 
     @application.post(
         "/webhooks/chat/{platform}",
@@ -273,7 +505,7 @@ def create_app(
 
         parsed = ChatWebhookRequest.model_validate(_parse_json_dict(body))
         _, event = normalize_chat_webhook(platform, parsed)
-        return await resolved_container.run_investigation(event)
+        return await _run_or_503(event)
 
     @application.post(
         "/webhooks/github",
@@ -299,7 +531,7 @@ def create_app(
         payload = _parse_json_dict(body)
         delivery_id = request.headers.get("X-GitHub-Delivery")
         event = normalize_github_webhook(payload, delivery_id=delivery_id)
-        return await resolved_container.run_investigation(event)
+        return await _run_or_503(event)
 
     @application.post(
         "/webhooks/sentry",
@@ -323,7 +555,7 @@ def create_app(
 
         payload = _parse_json_dict(body)
         event = normalize_sentry_webhook(payload)
-        return await resolved_container.run_investigation(event)
+        return await _run_or_503(event)
 
     @application.post(
         "/actions/{action_id}/decision",
@@ -341,7 +573,7 @@ def create_app(
             callback_id=payload.callback_id or f"cb-{uuid.uuid4().hex[:12]}",
         )
         try:
-            return await resolved_container.approval_gate.handle_callback(callback)
+            return await resolved_container.handle_approval_callback(callback)
         except ActionNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except UnauthorizedApproverError as exc:

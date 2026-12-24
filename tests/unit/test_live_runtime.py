@@ -1,0 +1,296 @@
+"""Offline tests for live-runtime wiring, dynamic agent tool loops, and adapter lifecycle."""
+
+import os
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.memory_adapter import MemoryAdapter
+from incident_warroom.adapters.telegram_adapter import TelegramAdapter
+from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.agent.schemas import (
+    AgentInvestigationDraft,
+    DraftCitation,
+    DraftProposedPullRequest,
+)
+from incident_warroom.agent.triage import TriageOrchestrator
+from incident_warroom.api.app import build_default_container, create_app
+from incident_warroom.config import RuntimeMode, Settings
+from incident_warroom.domain.models import (
+    ApprovalStatus,
+    IncidentEvent,
+    IncidentSource,
+    McpToolDescriptor,
+)
+from incident_warroom.mcp.clients import LiveMcpClient, StdioMcpClient
+from incident_warroom.mcp.mocks import OfflineFakeMcpServer
+from incident_warroom.mcp.registry import McpRegistry
+from incident_warroom.mcp.schemas import McpServerName
+
+
+def test_apply_llm_api_keys_bridges_env_without_overwriting_existing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bridges `.env`-loaded LLM keys into `os.environ` while respecting existing exports."""
+    monkeypatch.setenv("OPENAI_API_KEY", "shell-openai-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    settings = Settings(
+        openai_api_key=SecretStr("dotenv-openai-key"),
+        anthropic_api_key=SecretStr("dotenv-anthropic-key"),
+        gemini_api_key=SecretStr("dotenv-gemini-key"),
+    )
+    settings.apply_llm_api_keys()
+
+    assert os.environ["OPENAI_API_KEY"] == "shell-openai-key"
+    assert os.environ["ANTHROPIC_API_KEY"] == "dotenv-anthropic-key"
+    assert os.environ["GEMINI_API_KEY"] == "dotenv-gemini-key"
+    assert os.environ["GOOGLE_API_KEY"] == "dotenv-gemini-key"
+
+
+def test_stdio_mcp_client_parses_command_line_and_merges_env() -> None:
+    """Parses shell-style stdio commands and merges child token environment variables."""
+    client = StdioMcpClient.from_command_line(
+        server_name=McpServerName.GITHUB,
+        command_line="npx -y @modelcontextprotocol/server-github",
+        env={"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_test"},
+    )
+    params = client.build_server_params()
+    assert params.command == "npx"
+    assert params.args == ["-y", "@modelcontextprotocol/server-github"]
+    assert params.env is not None
+    assert params.env["GITHUB_PERSONAL_ACCESS_TOKEN"] == "ghp_test"
+    assert "PATH" in params.env
+
+    with pytest.raises(ValueError, match="Empty MCP stdio command"):
+        StdioMcpClient.from_command_line(server_name=McpServerName.GITHUB, command_line="   ")
+
+
+async def test_agent_readonly_mcp_tool_loop_grounds_citations_and_blocks_sql_writes() -> None:
+    """Agent uses ONLY read-only tools, gets SQL writes blocked, and grounds citations."""
+    github = OfflineFakeMcpServer(
+        McpServerName.GITHUB,
+        tools=[
+            McpToolDescriptor(
+                server="github",
+                name="get_file",
+                description="Read a file from the repo",
+                input_schema={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+                read_only_hint=True,
+            ),
+            McpToolDescriptor(
+                server="github",
+                name="create_pull_request",
+                description="Open a PR (write)",
+                read_only_hint=False,
+            ),
+        ],
+        fixture_data={
+            "tools": {
+                "get_file": {
+                    "commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+                    "path": "src/pay.py",
+                }
+            }
+        },
+    )
+    database = OfflineFakeMcpServer(
+        McpServerName.DATABASE,
+        tools=[
+            McpToolDescriptor(
+                server="database",
+                name="run_query",
+                description="Run a read-only SQL query",
+                input_schema={
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                },
+                read_only_hint=True,
+            )
+        ],
+        fixture_data={
+            "tools": {
+                "run_query": {"view": "v_order_errors_daily", "rows": [{"count": 42}]},
+            }
+        },
+    )
+    registry = McpRegistry({McpServerName.GITHUB: github, McpServerName.DATABASE: database})
+
+    seen_tool_names: list[str] = []
+    seen_tool_returns: list[dict[str, Any]] = []
+
+    def _model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if not seen_tool_names:
+            seen_tool_names.extend(t.name for t in info.function_tools)
+
+        # Turn 1: call read-only github file tool + safe DB SELECT + unsafe DB DROP
+        if len(messages) == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("github__get_file", {"path": "src/pay.py"}),
+                    ToolCallPart(
+                        "database__run_query",
+                        {"query": "SELECT count FROM v_order_errors_daily"},
+                    ),
+                    ToolCallPart(
+                        "database__run_query",
+                        {"query": "DROP TABLE orders"},
+                    ),
+                ]
+            )
+
+        # Record tool returns from turn 2 request
+        for part in messages[-1].parts:
+            if getattr(part, "part_kind", None) == "tool-return":
+                content: Any = getattr(part, "content", None)
+                if isinstance(content, dict):
+                    typed_content = cast(dict[object, Any], content)
+                    seen_tool_returns.append({str(k): v for k, v in typed_content.items()})
+
+        output_tool = info.output_tools[0].name
+        draft = AgentInvestigationDraft(
+            root_cause_summary="Null guard missing in src/pay.py (commit a1b2c3d).",
+            non_technical_summary="Checkout errors spiked (42 failures) due to a code regression.",
+            technical_report="Inspected src/pay.py and v_order_errors_daily; ready for fix PR.",
+            confidence=0.91,
+            citations=[
+                DraftCitation(source="github", identifier="a1b2c3d"),
+                DraftCitation(source="database", identifier="v_order_errors_daily"),
+                DraftCitation(source="github", identifier="deadbeef999"),
+            ],
+            proposed_pr=DraftProposedPullRequest(
+                target_server="github",
+                title="Fix null guard in src/pay.py",
+                description="Adds missing null guard.",
+                files=["src/pay.py"],
+            ),
+        )
+        return ModelResponse(parts=[ToolCallPart(output_tool, draft.model_dump())])
+
+    orchestrator = TriageOrchestrator(model=FunctionModel(_model_fn))
+    event = IncidentEvent(
+        event_id="inc-live-1",
+        source=IncidentSource.CHAT,
+        title="Checkout 500 errors",
+        summary="Users seeing 500s on checkout",
+        service="checkout",
+        repository="acme/checkout",
+    )
+
+    result = await orchestrator.investigate_with_discovery(event, registry)
+
+    # Write tool was NEVER exposed to the LLM
+    assert "github__get_file" in seen_tool_names
+    assert "database__run_query" in seen_tool_names
+    assert "github__create_pull_request" not in seen_tool_names
+
+    # Unsafe SQL DROP TABLE was blocked before reaching database MCP
+    assert len(database.tool_calls) == 1
+    assert database.tool_calls[0].arguments["query"] == "SELECT count FROM v_order_errors_daily"
+    assert any("Blocked by server policy" in str(ret.get("error", "")) for ret in seen_tool_returns)
+
+    # Citations from dynamically fetched tool outputs are grounded
+    assert [(c.identifier, c.verified) for c in result.report.citations] == [
+        ("a1b2c3d", True),
+        ("v_order_errors_daily", True),
+        ("deadbeef999", False),
+    ]
+    assert len(result.report.proposed_actions) == 1
+    assert result.report.proposed_actions[0].status is ApprovalStatus.PENDING
+
+
+def test_build_default_container_live_wires_http_stdio_mcps_and_adapters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In live mode, `build_default_container` wires HTTP/stdio MCPs, adapters, and LLM keys."""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    settings = Settings(
+        warroom_mode=RuntimeMode.LIVE,
+        database_path=tmp_path / "live.db",
+        authorized_approvers="telegram:111,discord:222",
+        llm_model="test",
+        openai_api_key=SecretStr("sk-live-test"),
+        github_token=SecretStr("ghp_live_token"),
+        github_mcp_url="https://mcp.example.com/github",
+        database_mcp_command="uvx mcp-postgres --readonly",
+        telegram_bot_token=SecretStr("123:tg-token"),
+        telegram_chat_id=98765,
+        discord_bot_token=SecretStr("dc-token"),
+        discord_channel_id=54321,
+        webhook_adapter_outbound_url="https://hooks.example.com/warroom",
+    )
+
+    container = build_default_container(settings)
+
+    assert os.environ["OPENAI_API_KEY"] == "sk-live-test"
+    assert len(container.all_adapters) == 3
+    assert any(isinstance(a, TelegramAdapter) for a in container.all_adapters)
+    assert any(isinstance(a, DiscordAdapter) for a in container.all_adapters)
+    assert any(isinstance(a, WebhookAdapter) for a in container.all_adapters)
+
+    providers = container.registry._providers  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(providers[McpServerName.GITHUB], LiveMcpClient)
+    assert isinstance(providers[McpServerName.DATABASE], StdioMcpClient)
+
+
+async def test_fastapi_lifespan_starts_stops_adapters_and_updates_tracked_messages(
+    tmp_path: Path,
+) -> None:
+    """FastAPI lifespan starts/stops configured adapters and updates messages on HTTP decision."""
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "lifespan.db",
+        authorized_approvers="webhook:alice",
+    )
+    container = build_default_container(settings)
+    memory = MemoryAdapter()
+    container.adapters.append(memory)
+    app = create_app(settings=settings, container=container)
+
+    assert memory.started is False
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client,
+    ):
+        assert memory.started is True
+
+        inv_resp = await client.post(
+            "/investigations",
+            json={
+                "title": "Checkout 500",
+                "summary": "Broken discount code",
+                "service": "checkout",
+                "repository": "acme/checkout",
+            },
+        )
+        assert inv_resp.status_code == 200
+        action_id = inv_resp.json()["pending_action_ids"][0]
+        assert len(memory.messages) == 1
+
+        dec_resp = await client.post(
+            f"/actions/{action_id}/decision",
+            json={"actor": "webhook:alice", "decision": "approve", "platform": "webhook"},
+        )
+        assert dec_resp.status_code == 200
+        assert dec_resp.json()["status"] == "executed"
+        published = next(iter(memory.messages.values()))
+        assert published.status_updates[-1].status is ApprovalStatus.EXECUTED
+
+    assert memory.started is False

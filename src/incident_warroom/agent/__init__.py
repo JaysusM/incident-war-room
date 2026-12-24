@@ -10,7 +10,11 @@ from incident_warroom.agent.schemas import (
     TriageTelemetry,
 )
 from incident_warroom.agent.telemetry import TelemetryTracker
-from incident_warroom.agent.triage import TriageOrchestrator, build_investigation_prompt
+from incident_warroom.agent.triage import (
+    TriageOrchestrator,
+    build_investigation_prompt,
+    build_readonly_toolset,
+)
 
 __all__ = [
     "AgentInvestigationDraft",
@@ -23,4 +27,5 @@ __all__ = [
     "TriageResult",
     "TriageTelemetry",
     "build_investigation_prompt",
+    "build_readonly_toolset",
 ]

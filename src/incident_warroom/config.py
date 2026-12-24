@@ -1,5 +1,6 @@
 """Application settings loaded from environment variables and `.env`."""
 
+import os
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +45,7 @@ class Settings(BaseSettings):
 
     # LLM & telemetry pricing
     llm_model: str = "test"
+    llm_max_tool_requests: int = Field(default=12, ge=1)
     llm_cost_per_1k_input_usd: float = 0.0025
     llm_cost_per_1k_output_usd: float = 0.0100
     openai_api_key: SecretStr | None = None
@@ -55,18 +57,24 @@ class Settings(BaseSettings):
     sentry_webhook_secret: SecretStr | None = None
     chat_webhook_secret: SecretStr | None = None
 
-    # External MCP credentials & endpoints (optional providers skipped when unset)
+    # External MCP credentials & endpoints (HTTP URL or local stdio command; optional when unset)
     github_token: SecretStr | None = None
     github_mcp_url: str | None = None
+    github_mcp_command: str | None = None
     gitlab_token: SecretStr | None = None
     gitlab_mcp_url: str | None = None
+    gitlab_mcp_command: str | None = None
     server_logs_mcp_url: str | None = None
+    server_logs_mcp_command: str | None = None
     sentry_auth_token: SecretStr | None = None
     sentry_org: str | None = None
     sentry_mcp_url: str | None = None
+    sentry_mcp_command: str | None = None
     linear_api_key: SecretStr | None = None
     linear_mcp_url: str | None = None
+    linear_mcp_command: str | None = None
     database_mcp_url: str | None = None
+    database_mcp_command: str | None = None
 
     # MCP resilience defaults (timeouts, retries, and failure cutoff cooldown)
     mcp_timeout_seconds: float = 5.0
@@ -87,6 +95,26 @@ class Settings(BaseSettings):
         return frozenset(
             actor.strip() for actor in self.authorized_approvers.split(",") if actor.strip()
         )
+
+    def apply_llm_api_keys(self) -> None:
+        """Bridge `.env`-loaded LLM keys into process environment for `pydantic-ai` providers.
+
+        Uses `os.environ.setdefault` so explicitly exported shell environment variables
+        always take precedence.
+        """
+        if self.openai_api_key is not None:
+            key = self.openai_api_key.get_secret_value().strip()
+            if key:
+                os.environ.setdefault("OPENAI_API_KEY", key)
+        if self.anthropic_api_key is not None:
+            key = self.anthropic_api_key.get_secret_value().strip()
+            if key:
+                os.environ.setdefault("ANTHROPIC_API_KEY", key)
+        if self.gemini_api_key is not None:
+            key = self.gemini_api_key.get_secret_value().strip()
+            if key:
+                os.environ.setdefault("GEMINI_API_KEY", key)
+                os.environ.setdefault("GOOGLE_API_KEY", key)
 
 
 @lru_cache(maxsize=1)

@@ -48,6 +48,18 @@ class WebhookAdapter:
         self._owned_client: httpx.AsyncClient | None = None
         self._timeout_seconds = timeout_seconds
 
+    def set_handlers(
+        self,
+        *,
+        on_message: MessageHandler | None = None,
+        on_approval: ApprovalHandler | None = None,
+    ) -> None:
+        """Bind or replace message and approval callback handlers."""
+        if on_message is not None:
+            self._on_message = on_message
+        if on_approval is not None:
+            self._on_approval = on_approval
+
     def _headers_for(self, body: bytes) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
         if self._secret:

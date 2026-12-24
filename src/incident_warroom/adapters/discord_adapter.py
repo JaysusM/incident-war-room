@@ -1,7 +1,10 @@
-"""Discord (`discord.py`) ChatOps adapter with embeds and interactive approval buttons."""
+"""Discord (`discord.py`) ChatOps adapter with embeds, approval buttons, and gateway listener."""
 
+import asyncio
+import contextlib
+import logging
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import discord
 
@@ -16,6 +19,7 @@ from incident_warroom.adapters.formatting import (
     truncate_text,
 )
 from incident_warroom.agent.schemas import TriageTelemetry
+from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import (
     ApprovalCallback,
     ApprovalStatus,
@@ -25,9 +29,11 @@ from incident_warroom.domain.models import (
     ProposedAction,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class DiscordAdapter:
-    """Publishes investigation reports as Discord embeds with `[Approve]` / `[Dismiss]` buttons."""
+    """Publishes investigation reports as Discord embeds and listens for messages/button clicks."""
 
     platform = "discord"
 
@@ -39,12 +45,27 @@ class DiscordAdapter:
         on_message: MessageHandler | None = None,
         on_approval: ApprovalHandler | None = None,
         client: Any | None = None,
+        enable_gateway: bool | None = None,
     ) -> None:
         self._bot_token = bot_token
         self._channel_id = channel_id
         self._on_message = on_message
         self._on_approval = on_approval
         self._client: Any | None = client
+        self._enable_gateway = (client is None) if enable_gateway is None else enable_gateway
+        self._gateway_task: asyncio.Task[None] | None = None
+
+    def set_handlers(
+        self,
+        *,
+        on_message: MessageHandler | None = None,
+        on_approval: ApprovalHandler | None = None,
+    ) -> None:
+        """Bind or replace message and approval callback handlers."""
+        if on_message is not None:
+            self._on_message = on_message
+        if on_approval is not None:
+            self._on_approval = on_approval
 
     def build_embed(
         self,
@@ -172,18 +193,86 @@ class DiscordAdapter:
         message: Any = await channel.fetch_message(int(message_id))
         await message.edit(content=format_action_status(action), view=None)
 
+    def _attach_gateway_events(self, client: discord.Client) -> None:
+        @client.event
+        async def on_message(message: discord.Message) -> None:
+            if message.author.bot:
+                return
+            if message.channel.id != self._channel_id:
+                return
+            content = message.content.strip()
+            if not content:
+                return
+            try:
+                await self.handle_inbound_message(
+                    message_id=str(message.id),
+                    channel_id=str(message.channel.id),
+                    author_id=message.author.id,
+                    content=content,
+                )
+            except Exception as exc:
+                logger.exception("Discord investigation failed for message %s", message.id)
+                await message.channel.send(f"Investigation could not complete: {exc}")
+
+        @client.event
+        async def on_interaction(interaction: discord.Interaction) -> None:
+            if interaction.type is not discord.InteractionType.component:
+                return
+            raw_data = interaction.data
+            if not isinstance(raw_data, dict):
+                return
+            typed_data = cast(dict[str, Any], raw_data)
+            custom_id = typed_data.get("custom_id")
+            if not isinstance(custom_id, str) or not custom_id.startswith("warroom:"):
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            try:
+                resolved = await self.handle_component_interaction(
+                    custom_id=custom_id,
+                    user_id=interaction.user.id,
+                    interaction_id=str(interaction.id),
+                )
+            except DomainPolicyError as exc:
+                await interaction.followup.send(str(exc), ephemeral=True)
+                return
+            except Exception as exc:
+                logger.exception("Discord approval interaction failed for %s", interaction.id)
+                await interaction.followup.send(f"Action failed: {exc}", ephemeral=True)
+                return
+
+            await interaction.followup.send(format_action_status(resolved), ephemeral=True)
+            if interaction.message is not None:
+                await self.update_action_status(str(interaction.message.id), resolved)
+
     async def start(self) -> None:
-        """Connect the Discord client if configured."""
+        """Connect the Discord client and start the gateway listener when enabled."""
         if self._client is None:
             intents = discord.Intents.default()
             intents.message_content = True
-            self._client = discord.Client(intents=intents)
+            client = discord.Client(intents=intents)
+            self._attach_gateway_events(client)
+            self._client = client
+
+        if self._enable_gateway:
+            if self._gateway_task is None:
+                self._gateway_task = asyncio.create_task(
+                    self._client.start(self._bot_token),
+                    name="discord-adapter-gateway",
+                )
+            return
+
         await self._client.login(self._bot_token)
 
     async def stop(self) -> None:
-        """Close the Discord client cleanly."""
+        """Close the Discord client and stop its gateway task cleanly."""
         if self._client is not None:
             await self._client.close()
+        if self._gateway_task is not None:
+            self._gateway_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._gateway_task
+            self._gateway_task = None
 
     async def _resolve_channel(self) -> Any:
         if self._client is None:

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from incident_warroom.domain.models import InvestigationReport
+from incident_warroom.domain.models import InvestigationReport, McpServerHealth
 
 
 class TriageTelemetry(BaseModel):
@@ -63,3 +63,4 @@ class TriageResult(BaseModel):
 
     report: InvestigationReport
     telemetry: TriageTelemetry
+    server_health: dict[str, McpServerHealth] = Field(default_factory=dict)

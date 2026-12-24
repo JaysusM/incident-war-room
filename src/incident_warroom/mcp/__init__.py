@@ -1,6 +1,6 @@
 """Resilient external MCP client orchestration, schemas, and offline fake servers."""
 
-from incident_warroom.mcp.clients import LiveMcpClient
+from incident_warroom.mcp.clients import BaseMcpClient, LiveMcpClient, StdioMcpClient
 from incident_warroom.mcp.errors import (
     McpClientError,
     McpMalformedPayloadError,
@@ -31,6 +31,7 @@ from incident_warroom.mcp.schemas import (
 __all__ = [
     "OPTIONAL_MCP_SERVERS",
     "AggregatedContext",
+    "BaseMcpClient",
     "CutoffState",
     "DiscoveredToolset",
     "FailureCutoff",
@@ -51,6 +52,7 @@ __all__ = [
     "OfflineFakeMcpServer",
     "RecordedToolCall",
     "ResilienceConfig",
+    "StdioMcpClient",
     "execute_with_resilience",
     "is_retryable_error",
 ]

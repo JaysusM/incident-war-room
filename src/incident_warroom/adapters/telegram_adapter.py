@@ -1,10 +1,13 @@
-"""Telegram (`aiogram` v3) ChatOps adapter with inline approval keyboards."""
+"""Telegram (`aiogram` v3) ChatOps adapter with inline approval keyboards and live polling."""
 
+import asyncio
+import contextlib
+import logging
 from collections.abc import Mapping
 from typing import Any
 
-from aiogram import Bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram import Bot, Dispatcher
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from incident_warroom.adapters.base import ApprovalHandler, MessageHandler
 from incident_warroom.adapters.formatting import (
@@ -15,6 +18,7 @@ from incident_warroom.adapters.formatting import (
     format_report,
 )
 from incident_warroom.agent.schemas import TriageTelemetry
+from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import (
     ApprovalCallback,
     ApprovalStatus,
@@ -24,9 +28,11 @@ from incident_warroom.domain.models import (
     ProposedAction,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class TelegramAdapter:
-    """Publishes investigation reports to Telegram with inline approval keyboards."""
+    """Publishes investigation reports to Telegram and listens for messages/callbacks."""
 
     platform = "telegram"
 
@@ -38,12 +44,28 @@ class TelegramAdapter:
         on_message: MessageHandler | None = None,
         on_approval: ApprovalHandler | None = None,
         bot: Any | None = None,
+        enable_polling: bool | None = None,
     ) -> None:
         self._bot_token = bot_token
         self._chat_id = chat_id
         self._on_message = on_message
         self._on_approval = on_approval
         self._bot: Any | None = bot
+        self._enable_polling = (bot is None) if enable_polling is None else enable_polling
+        self._dispatcher: Any | None = None
+        self._polling_task: asyncio.Task[None] | None = None
+
+    def set_handlers(
+        self,
+        *,
+        on_message: MessageHandler | None = None,
+        on_approval: ApprovalHandler | None = None,
+    ) -> None:
+        """Bind or replace message and approval callback handlers."""
+        if on_message is not None:
+            self._on_message = on_message
+        if on_approval is not None:
+            self._on_approval = on_approval
 
     def build_message_text(
         self,
@@ -146,23 +168,89 @@ class TelegramAdapter:
     async def update_action_status(self, message_id: str, action: ProposedAction) -> None:
         """Edit the Telegram message markup/status after an action resolves."""
         bot = self._ensure_bot()
-        await bot.edit_message_reply_markup(
-            chat_id=self._chat_id,
-            message_id=int(message_id),
-            reply_markup=None,
-        )
+        with contextlib.suppress(Exception):
+            await bot.edit_message_reply_markup(
+                chat_id=self._chat_id,
+                message_id=int(message_id),
+                reply_markup=None,
+            )
         await bot.send_message(
             chat_id=self._chat_id,
             text=format_action_status(action),
             reply_to_message_id=int(message_id),
         )
 
+    def _build_dispatcher(self) -> Dispatcher:
+        dispatcher = Dispatcher()
+
+        @dispatcher.message()
+        async def _on_telegram_message(message: Message) -> None:
+            if message.chat.id != self._chat_id:
+                return
+            if not message.text or not message.text.strip():
+                return
+            if message.from_user is None or message.from_user.is_bot:
+                return
+            try:
+                await self.handle_inbound_message(
+                    message_id=str(message.message_id),
+                    chat_id=str(message.chat.id),
+                    user_id=message.from_user.id,
+                    text=message.text.strip(),
+                )
+            except Exception as exc:
+                logger.exception("Telegram investigation failed for message %s", message.message_id)
+                await self._ensure_bot().send_message(
+                    chat_id=self._chat_id,
+                    text=f"Investigation could not complete: {exc}",
+                    reply_to_message_id=message.message_id,
+                )
+
+        @dispatcher.callback_query()
+        async def _on_telegram_callback(query: CallbackQuery) -> None:
+            data = query.data or ""
+            if not data.startswith("wr:"):
+                return
+            try:
+                resolved = await self.handle_callback_query(
+                    callback_data=data,
+                    user_id=query.from_user.id,
+                    callback_id=query.id,
+                )
+            except DomainPolicyError as exc:
+                await query.answer(str(exc)[:180], show_alert=True)
+                return
+            except Exception as exc:
+                logger.exception("Telegram approval callback failed for %s", query.id)
+                await query.answer(f"Action failed: {exc}"[:180], show_alert=True)
+                return
+
+            await query.answer(f"Action {resolved.status.value}")
+            if query.message is not None:
+                await self.update_action_status(str(query.message.message_id), resolved)
+
+        return dispatcher
+
     async def start(self) -> None:
-        """Initialize the `aiogram` Bot instance."""
-        _ = self._ensure_bot()
+        """Initialize the `aiogram` Bot and launch background polling when enabled."""
+        bot = self._ensure_bot()
+        if self._enable_polling and self._polling_task is None:
+            self._dispatcher = self._build_dispatcher()
+            self._polling_task = asyncio.create_task(
+                self._dispatcher.start_polling(bot, handle_signals=False),
+                name="telegram-adapter-polling",
+            )
 
     async def stop(self) -> None:
-        """Close the Telegram bot HTTP session cleanly."""
+        """Stop background polling and close the Telegram bot HTTP session cleanly."""
+        if self._dispatcher is not None and self._polling_task is not None:
+            with contextlib.suppress(Exception):
+                await self._dispatcher.stop_polling()
+        if self._polling_task is not None:
+            self._polling_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._polling_task
+            self._polling_task = None
         if self._bot is not None:
             await self._bot.session.close()
 

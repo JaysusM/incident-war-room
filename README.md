@@ -312,10 +312,25 @@ uv run pyright
 uv run pytest
 ```
 
-### Start the API Server
+### Start the API Server (Offline Mode)
 
 ```bash
 uv run uvicorn incident_warroom.api.app:app --reload
 ```
 
-Then check liveness at `GET http://127.0.0.1:8000/health`.
+Then check liveness at `GET http://127.0.0.1:8000/health` or open Swagger UI at `http://127.0.0.1:8000/docs`.
+
+### Live Mode Testing (Telegram / Discord + Real LLM + MCP)
+
+1. Copy `.env.example` to `.env` and set:
+   - `WARROOM_MODE=live`
+   - `AUTHORIZED_APPROVERS=telegram:<YOUR_TELEGRAM_USER_ID>` (or `discord:<YOUR_DISCORD_USER_ID>`)
+   - `LLM_MODEL` (e.g. `openai:gpt-4o`, `anthropic:claude-sonnet-4-5`, or `google-gla:gemini-2.5-pro`) and its matching API key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GEMINI_API_KEY`)
+   - At least one VCS MCP server via either Streamable HTTP (`GITHUB_MCP_URL` / `GITLAB_MCP_URL`) or a local `stdio` command (`GITHUB_MCP_COMMAND` / `GITLAB_MCP_COMMAND`) plus a fine-grained `GITHUB_TOKEN` / `GITLAB_TOKEN`
+   - Optional read-only MCPs (`SERVER_LOGS_MCP_*`, `SENTRY_MCP_*`, `LINEAR_MCP_*`, `DATABASE_MCP_*`)
+   - Your chat adapter credentials (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`, `DISCORD_BOT_TOKEN` + `DISCORD_CHANNEL_ID`, and/or `WEBHOOK_ADAPTER_OUTBOUND_URL`)
+2. Start the service — FastAPI's lifespan runs Alembic migrations and starts configured chat listeners automatically:
+   ```bash
+   uv run uvicorn incident_warroom.api.app:app
+   ```
+3. Send a bug report in your configured Telegram chat or Discord channel. The bot discovers read-only MCP tools dynamically, investigates the repo/logs/DB views, replies with Non-Technical + Technical summaries, and presents `[Approve Create PR]` / `[Dismiss]` buttons gated by `AUTHORIZED_APPROVERS`.
