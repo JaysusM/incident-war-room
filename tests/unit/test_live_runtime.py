@@ -15,11 +15,11 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.discord import DiscordAdapter
 from incident_warroom.adapters.formatting import format_action_status
-from incident_warroom.adapters.memory_adapter import MemoryAdapter
-from incident_warroom.adapters.telegram_adapter import TelegramAdapter
-from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.adapters.memory import MemoryAdapter
+from incident_warroom.adapters.telegram import TelegramAdapter
+from incident_warroom.adapters.webhook import WebhookAdapter
 from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,

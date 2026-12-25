@@ -8,15 +8,15 @@ import discord
 import httpx
 import pytest
 
-from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.discord import DiscordAdapter
 from incident_warroom.adapters.formatting import (
     DISCORD_EMBED_FIELD_LIMIT,
     TELEGRAM_CALLBACK_DATA_LIMIT,
     TELEGRAM_MESSAGE_LIMIT,
 )
-from incident_warroom.adapters.memory_adapter import MemoryAdapter
-from incident_warroom.adapters.telegram_adapter import TelegramAdapter
-from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.adapters.memory import MemoryAdapter
+from incident_warroom.adapters.telegram import TelegramAdapter
+from incident_warroom.adapters.webhook import WebhookAdapter
 from incident_warroom.agent.schemas import TriageTelemetry
 from incident_warroom.api.webhooks import verify_hmac_sha256
 from incident_warroom.domain.models import (

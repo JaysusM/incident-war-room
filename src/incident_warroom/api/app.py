@@ -12,10 +12,10 @@ from fastapi import FastAPI, HTTPException, Request, status
 
 from incident_warroom import __version__
 from incident_warroom.adapters.base import ChatAdapter
-from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.discord import DiscordAdapter
 from incident_warroom.adapters.formatting import format_telemetry_footer
-from incident_warroom.adapters.telegram_adapter import TelegramAdapter
-from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.adapters.telegram import TelegramAdapter
+from incident_warroom.adapters.webhook import WebhookAdapter
 from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.agent.telemetry import TelemetryTracker
 from incident_warroom.agent.triage import TriageOrchestrator

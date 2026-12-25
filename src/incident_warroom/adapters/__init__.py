@@ -1,4 +1,4 @@
-"""Decoupled ChatOps adapter interfaces, schemas, formatting, and implementations."""
+"""Decoupled ChatOps adapter interfaces, schemas, formatting, and platform subpackages."""
 
 from incident_warroom.adapters.base import (
     ApprovalCallback,
@@ -8,7 +8,7 @@ from incident_warroom.adapters.base import (
     MessageHandler,
     ProgressReporter,
 )
-from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.discord import DiscordAdapter
 from incident_warroom.adapters.formatting import (
     HEALTH_BADGES,
     decode_discord_custom_id,
@@ -23,10 +23,10 @@ from incident_warroom.adapters.formatting import (
     format_telemetry_footer,
     truncate_text,
 )
-from incident_warroom.adapters.memory_adapter import MemoryAdapter
+from incident_warroom.adapters.memory import MemoryAdapter
 from incident_warroom.adapters.schemas import FormattedReport, PublishedMessage
-from incident_warroom.adapters.telegram_adapter import TelegramAdapter
-from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.adapters.telegram import TelegramAdapter
+from incident_warroom.adapters.webhook import WebhookAdapter
 
 __all__ = [
     "HEALTH_BADGES",

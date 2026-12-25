@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.models.test import TestModel
 
-from incident_warroom.adapters.memory_adapter import MemoryAdapter
+from incident_warroom.adapters.memory import MemoryAdapter
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
     DraftCitation,

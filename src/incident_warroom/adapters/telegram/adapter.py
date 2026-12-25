@@ -7,29 +7,25 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
-from aiogram import Bot, Dispatcher
-from aiogram.types import (
-    BotCommand,
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Message,
-)
+from aiogram import Bot
+from aiogram.types import BotCommand, InlineKeyboardMarkup
 
 from incident_warroom.adapters.base import ApprovalHandler, MessageHandler
 from incident_warroom.adapters.formatting import (
     TELEGRAM_MESSAGE_LIMIT,
     decode_telegram_callback,
-    encode_telegram_callback,
     format_action_status,
     format_progress_message,
-    format_report,
+)
+from incident_warroom.adapters.telegram.handlers import build_telegram_dispatcher
+from incident_warroom.adapters.telegram.rendering import (
+    build_command_reply,
+    build_telegram_inline_keyboard,
+    build_telegram_message_text,
 )
 from incident_warroom.agent.schemas import TriageTelemetry
-from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import (
     ApprovalCallback,
-    ApprovalStatus,
     InboundMessage,
     InvestigationReport,
     McpServerHealth,
@@ -37,20 +33,6 @@ from incident_warroom.domain.models import (
 )
 
 logger = logging.getLogger(__name__)
-
-WELCOME_MESSAGE = (
-    "Incident Warroom is ready. What bug or incident would you like me to investigate?\n\n"
-    "Include the repository (e.g. `owner/repo`) and any symptoms or error details. "
-    "I will investigate strictly read-only, reply with Non-Technical and Technical reports, "
-    "and ask for Human-in-the-Loop approval before opening any Pull Request."
-)
-
-HELP_MESSAGE = (
-    "How to use Incident Warroom:\n"
-    "- Send a message describing the issue and include the repository name (`owner/repo`).\n"
-    "- I read the repository (and any connected logs/database views) in read-only mode.\n"
-    "- Review the report and click [Approve Create PR] or [Dismiss] on any proposed fix."
-)
 
 
 class TelegramAdapter:
@@ -69,7 +51,7 @@ class TelegramAdapter:
         enable_polling: bool | None = None,
     ) -> None:
         self._bot_token = bot_token
-        self._chat_id = chat_id
+        self.chat_id = chat_id
         self._on_message = on_message
         self._on_approval = on_approval
         self._bot: Any | None = bot
@@ -98,35 +80,20 @@ class TelegramAdapter:
         telemetry: TriageTelemetry,
     ) -> str:
         """Format report text strictly within Telegram's 4096-character limit."""
-        formatted = format_report(
+        return build_telegram_message_text(
             report,
             server_health=server_health,
             telemetry=telemetry,
-            max_length=TELEGRAM_MESSAGE_LIMIT,
         )
-        return formatted.plain_text
 
     def build_inline_keyboard(self, report: InvestigationReport) -> InlineKeyboardMarkup | None:
         """Build inline `[Approve Create PR]` / `[Dismiss]` rows within 64-byte callback limits."""
-        pending = [a for a in report.proposed_actions if a.status is ApprovalStatus.PENDING]
-        if not pending:
-            return None
+        return build_telegram_inline_keyboard(report)
 
-        rows: list[list[InlineKeyboardButton]] = []
-        for action in pending:
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text="Approve Create PR",
-                        callback_data=encode_telegram_callback("approve", action.action_id),
-                    ),
-                    InlineKeyboardButton(
-                        text="Dismiss",
-                        callback_data=encode_telegram_callback("dismiss", action.action_id),
-                    ),
-                ]
-            )
-        return InlineKeyboardMarkup(inline_keyboard=rows)
+    @staticmethod
+    def build_command_reply(text: str) -> str | None:
+        """Return an immediate static reply for `/start` or `/help`, or `None` for normal text."""
+        return build_command_reply(text)
 
     async def handle_inbound_message(
         self,
@@ -172,9 +139,9 @@ class TelegramAdapter:
 
     async def start_progress_message(self, title: str) -> str:
         """Send an initial in-place progress message and return its Telegram message ID."""
-        bot = self._ensure_bot()
+        bot = self.ensure_bot()
         text = format_progress_message(10, "Starting investigation...", title=title)
-        sent: Any = await bot.send_message(chat_id=self._chat_id, text=text)
+        sent: Any = await bot.send_message(chat_id=self.chat_id, text=text)
         msg_id = str(sent.message_id)
         self._last_progress_edit[msg_id] = (time.monotonic(), text)
         return msg_id
@@ -199,8 +166,8 @@ class TelegramAdapter:
                 return
         self._last_progress_edit[message_id] = (now, text)
         with contextlib.suppress(Exception):
-            await self._ensure_bot().edit_message_text(
-                chat_id=self._chat_id,
+            await self.ensure_bot().edit_message_text(
+                chat_id=self.chat_id,
                 message_id=int(message_id),
                 text=text,
             )
@@ -210,8 +177,8 @@ class TelegramAdapter:
         self._last_progress_edit.pop(message_id, None)
         text = f"Investigation could not complete: {error}"
         with contextlib.suppress(Exception):
-            await self._ensure_bot().edit_message_text(
-                chat_id=self._chat_id,
+            await self.ensure_bot().edit_message_text(
+                chat_id=self.chat_id,
                 message_id=int(message_id),
                 text=text[:TELEGRAM_MESSAGE_LIMIT],
             )
@@ -225,14 +192,14 @@ class TelegramAdapter:
         replace_message_id: str | None = None,
     ) -> str:
         """Send (or replace a progress message with) a formatted report and inline buttons."""
-        bot = self._ensure_bot()
+        bot = self.ensure_bot()
         text = self.build_message_text(report, server_health=server_health, telemetry=telemetry)
         markup = self.build_inline_keyboard(report)
         if replace_message_id is not None:
             self._last_progress_edit.pop(replace_message_id, None)
             try:
                 await bot.edit_message_text(
-                    chat_id=self._chat_id,
+                    chat_id=self.chat_id,
                     message_id=int(replace_message_id),
                     text=text,
                     reply_markup=markup,
@@ -241,7 +208,7 @@ class TelegramAdapter:
             except Exception:
                 logger.debug("Falling back to new Telegram message after edit failure.")
         sent: Any = await bot.send_message(
-            chat_id=self._chat_id,
+            chat_id=self.chat_id,
             text=text,
             reply_markup=markup,
         )
@@ -249,101 +216,22 @@ class TelegramAdapter:
 
     async def update_action_status(self, message_id: str, action: ProposedAction) -> None:
         """Edit the Telegram message markup/status after an action resolves."""
-        bot = self._ensure_bot()
+        bot = self.ensure_bot()
         with contextlib.suppress(Exception):
             await bot.edit_message_reply_markup(
-                chat_id=self._chat_id,
+                chat_id=self.chat_id,
                 message_id=int(message_id),
                 reply_markup=None,
             )
         await bot.send_message(
-            chat_id=self._chat_id,
+            chat_id=self.chat_id,
             text=format_action_status(action),
             reply_to_message_id=int(message_id),
         )
 
-    @staticmethod
-    def build_command_reply(text: str) -> str | None:
-        """Return an immediate static reply for `/start` or `/help`, or `None` for normal text."""
-        stripped = text.strip()
-        if not stripped.startswith("/"):
-            return None
-        command = stripped.split()[0].split("@", 1)[0].lower()
-        if command == "/start":
-            return WELCOME_MESSAGE
-        if command == "/help":
-            return HELP_MESSAGE
-        return None
-
-    def _build_dispatcher(self) -> Dispatcher:
-        dispatcher = Dispatcher()
-
-        @dispatcher.message()
-        async def _on_telegram_message(message: Message) -> None:
-            if message.chat.id != self._chat_id:
-                return
-            if not message.text or not message.text.strip():
-                return
-            if message.from_user is None or message.from_user.is_bot:
-                return
-            stripped = message.text.strip()
-            command_reply = self.build_command_reply(stripped)
-            if command_reply is not None:
-                await self._ensure_bot().send_message(
-                    chat_id=self._chat_id,
-                    text=command_reply,
-                )
-                return
-
-            with contextlib.suppress(Exception):
-                await self._ensure_bot().send_chat_action(
-                    chat_id=self._chat_id,
-                    action="typing",
-                )
-            try:
-                await self.handle_inbound_message(
-                    message_id=str(message.message_id),
-                    chat_id=str(message.chat.id),
-                    user_id=message.from_user.id,
-                    text=stripped,
-                )
-            except Exception as exc:
-                logger.exception("Telegram investigation failed for message %s", message.message_id)
-                if "progress_notified" not in getattr(exc, "__notes__", ()):
-                    await self._ensure_bot().send_message(
-                        chat_id=self._chat_id,
-                        text=f"Investigation could not complete: {exc}",
-                        reply_to_message_id=message.message_id,
-                    )
-
-        @dispatcher.callback_query()
-        async def _on_telegram_callback(query: CallbackQuery) -> None:
-            data = query.data or ""
-            if not data.startswith("wr:"):
-                return
-            try:
-                resolved = await self.handle_callback_query(
-                    callback_data=data,
-                    user_id=query.from_user.id,
-                    callback_id=query.id,
-                )
-            except DomainPolicyError as exc:
-                await query.answer(str(exc)[:180], show_alert=True)
-                return
-            except Exception as exc:
-                logger.exception("Telegram approval callback failed for %s", query.id)
-                await query.answer(f"Action failed: {exc}"[:180], show_alert=True)
-                return
-
-            await query.answer(f"Action {resolved.status.value}")
-            if query.message is not None:
-                await self.update_action_status(str(query.message.message_id), resolved)
-
-        return dispatcher
-
     async def start(self) -> None:
         """Initialize the `aiogram` Bot and launch background polling when enabled."""
-        bot = self._ensure_bot()
+        bot = self.ensure_bot()
         if self._enable_polling and self._polling_task is None:
             with contextlib.suppress(Exception):
                 await bot.set_my_commands(
@@ -352,7 +240,7 @@ class TelegramAdapter:
                         BotCommand(command="help", description="How to report a bug"),
                     ]
                 )
-            self._dispatcher = self._build_dispatcher()
+            self._dispatcher = build_telegram_dispatcher(self)
             self._polling_task = asyncio.create_task(
                 self._dispatcher.start_polling(bot, handle_signals=False),
                 name="telegram-adapter-polling",
@@ -371,7 +259,8 @@ class TelegramAdapter:
         if self._bot is not None:
             await self._bot.session.close()
 
-    def _ensure_bot(self) -> Any:
+    def ensure_bot(self) -> Any:
+        """Return the lazily initialized `aiogram.Bot` instance."""
         if self._bot is None:
             self._bot = Bot(token=self._bot_token)
         return self._bot

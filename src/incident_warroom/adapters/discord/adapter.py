@@ -5,26 +5,24 @@ import contextlib
 import logging
 import time
 from collections.abc import Mapping
-from typing import Any, cast
+from typing import Any
 
 import discord
 
 from incident_warroom.adapters.base import ApprovalHandler, MessageHandler
+from incident_warroom.adapters.discord.handlers import attach_discord_gateway_events
+from incident_warroom.adapters.discord.rendering import (
+    build_discord_action_view,
+    build_discord_embed,
+)
 from incident_warroom.adapters.formatting import (
-    DISCORD_EMBED_FIELD_LIMIT,
-    DISCORD_EMBED_TITLE_LIMIT,
     decode_discord_custom_id,
-    encode_discord_custom_id,
     format_action_status,
     format_progress_message,
-    format_report,
-    truncate_text,
 )
 from incident_warroom.agent.schemas import TriageTelemetry
-from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import (
     ApprovalCallback,
-    ApprovalStatus,
     InboundMessage,
     InvestigationReport,
     McpServerHealth,
@@ -50,7 +48,7 @@ class DiscordAdapter:
         enable_gateway: bool | None = None,
     ) -> None:
         self._bot_token = bot_token
-        self._channel_id = channel_id
+        self.channel_id = channel_id
         self._on_message = on_message
         self._on_approval = on_approval
         self._client: Any | None = client
@@ -78,30 +76,7 @@ class DiscordAdapter:
         telemetry: TriageTelemetry,
     ) -> discord.Embed:
         """Build a Discord embed respecting title and field character limits."""
-        formatted = format_report(report, server_health=server_health, telemetry=telemetry)
-        color = discord.Color.orange() if report.degraded_sources else discord.Color.blue()
-        embed = discord.Embed(
-            title=truncate_text(formatted.headline, DISCORD_EMBED_TITLE_LIMIT),
-            description=truncate_text(formatted.non_technical_section, 4096),
-            color=color,
-        )
-        embed.add_field(
-            name="Technical Report",
-            value=truncate_text(formatted.technical_section, DISCORD_EMBED_FIELD_LIMIT),
-            inline=False,
-        )
-        embed.add_field(
-            name="Citations",
-            value=truncate_text(formatted.citations_section, DISCORD_EMBED_FIELD_LIMIT),
-            inline=False,
-        )
-        embed.add_field(
-            name="MCP Health",
-            value=truncate_text(formatted.health_badges, DISCORD_EMBED_FIELD_LIMIT),
-            inline=False,
-        )
-        embed.set_footer(text=truncate_text(formatted.telemetry_footer, 2048))
-        return embed
+        return build_discord_embed(report, server_health=server_health, telemetry=telemetry)
 
     def build_action_view(
         self,
@@ -110,29 +85,7 @@ class DiscordAdapter:
         disabled: bool = False,
     ) -> discord.ui.View | None:
         """Create `[Approve Create PR]` and `[Dismiss]` buttons for pending actions."""
-        pending = [a for a in report.proposed_actions if a.status is ApprovalStatus.PENDING]
-        if not pending:
-            return None
-
-        view = discord.ui.View(timeout=None)
-        for action in pending[:5]:
-            view.add_item(
-                discord.ui.Button(
-                    label="Approve Create PR",
-                    style=discord.ButtonStyle.success,
-                    custom_id=encode_discord_custom_id("approve", action.action_id),
-                    disabled=disabled,
-                )
-            )
-            view.add_item(
-                discord.ui.Button(
-                    label="Dismiss",
-                    style=discord.ButtonStyle.danger,
-                    custom_id=encode_discord_custom_id("dismiss", action.action_id),
-                    disabled=disabled,
-                )
-            )
-        return view
+        return build_discord_action_view(report, disabled=disabled)
 
     async def handle_inbound_message(
         self,
@@ -246,66 +199,13 @@ class DiscordAdapter:
         message: Any = await channel.fetch_message(int(message_id))
         await message.edit(content=format_action_status(action), view=None)
 
-    def _attach_gateway_events(self, client: discord.Client) -> None:
-        @client.event
-        async def on_message(message: discord.Message) -> None:
-            if message.author.bot:
-                return
-            if message.channel.id != self._channel_id:
-                return
-            content = message.content.strip()
-            if not content:
-                return
-            try:
-                await self.handle_inbound_message(
-                    message_id=str(message.id),
-                    channel_id=str(message.channel.id),
-                    author_id=message.author.id,
-                    content=content,
-                )
-            except Exception as exc:
-                logger.exception("Discord investigation failed for message %s", message.id)
-                if "progress_notified" not in getattr(exc, "__notes__", ()):
-                    await message.channel.send(f"Investigation could not complete: {exc}")
-
-        @client.event
-        async def on_interaction(interaction: discord.Interaction) -> None:
-            if interaction.type is not discord.InteractionType.component:
-                return
-            raw_data = interaction.data
-            if not isinstance(raw_data, dict):
-                return
-            typed_data = cast(dict[str, Any], raw_data)
-            custom_id = typed_data.get("custom_id")
-            if not isinstance(custom_id, str) or not custom_id.startswith("warroom:"):
-                return
-
-            await interaction.response.defer(ephemeral=True)
-            try:
-                resolved = await self.handle_component_interaction(
-                    custom_id=custom_id,
-                    user_id=interaction.user.id,
-                    interaction_id=str(interaction.id),
-                )
-            except DomainPolicyError as exc:
-                await interaction.followup.send(str(exc), ephemeral=True)
-                return
-            except Exception as exc:
-                logger.exception("Discord approval interaction failed for %s", interaction.id)
-                await interaction.followup.send(f"Action failed: {exc}", ephemeral=True)
-                return
-
-            await interaction.followup.send(format_action_status(resolved), ephemeral=True)
-            if interaction.message is not None:
-                await self.update_action_status(str(interaction.message.id), resolved)
-
     async def start(self) -> None:
         """Connect the Discord client and start the gateway listener when enabled."""
         if self._client is None:
             intents = discord.Intents.default()
             intents.message_content = True
             client = discord.Client(intents=intents)
-            self._attach_gateway_events(client)
+            attach_discord_gateway_events(self, client)
             self._client = client
 
         if self._enable_gateway:
@@ -331,7 +231,7 @@ class DiscordAdapter:
     async def _resolve_channel(self) -> Any:
         if self._client is None:
             raise RuntimeError("DiscordAdapter client is not started.")
-        channel: Any = self._client.get_channel(self._channel_id)
+        channel: Any = self._client.get_channel(self.channel_id)
         if channel is None:
-            channel = await self._client.fetch_channel(self._channel_id)
+            channel = await self._client.fetch_channel(self.channel_id)
         return channel
