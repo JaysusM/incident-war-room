@@ -1,0 +1,105 @@
+{
+  "case_id": "case_16",
+  "category": "degradation_optional_mcp",
+  "title": "Dual-server FailureCutoff open short-circuits logs and database cleanly",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-16",
+    "source": "chat",
+    "title": "Profile avatar upload fails for uppercase .PNG extension",
+    "summary": "Uploads named photo.PNG are rejected as unsupported image type.",
+    "service": "media-api",
+    "repository": "acme/media-api",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "16161616bbbb2222cccc3333dddd4444eeee5555"
+        ],
+        "files": [
+          "src/media/validators.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {},
+      "fault": {
+        "mode": "timeout",
+        "fail_times": null
+      },
+      "pre_trip_cutoff": true
+    },
+    "database": {
+      "fixture_data": {},
+      "fault": {
+        "mode": "server_error_500",
+        "fail_times": null
+      },
+      "pre_trip_cutoff": true
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Case-sensitive suffix check in src/media/validators.py.",
+    "non_technical_summary": "Image uploads with uppercase extensions like .PNG were rejected. Logs and database MCPs are in cooldown, so findings are based on repository code.",
+    "technical_report": "src/media/validators.py (1616161) checks `path.suffix in {'.png', '.jpg'}` without `.lower()`.",
+    "confidence": 0.79,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1616161",
+        "url": null
+      },
+      {
+        "source": "github",
+        "identifier": "src/media/validators.py",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Lowercase file suffix in avatar upload validator",
+      "description": "Normalizes suffix casing before extension check.",
+      "files": [
+        "src/media/validators.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [
+      "database",
+      "server_logs"
+    ],
+    "expected_skipped_servers": [
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.65,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1616161",
+      "src/media/validators.py"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

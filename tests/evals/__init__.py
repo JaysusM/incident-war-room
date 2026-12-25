@@ -1,1 +1,1 @@
-"""Replayable evaluation harness tests."""
+"""Offline replayable evaluation suite for `incident-warroom`."""

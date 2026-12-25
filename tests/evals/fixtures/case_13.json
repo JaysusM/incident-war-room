@@ -1,0 +1,105 @@
+{
+  "case_id": "case_13",
+  "category": "degradation_optional_mcp",
+  "title": "Server Logs timeout degrades gracefully while GitHub & DB succeed",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-13",
+    "source": "chat",
+    "title": "Shipping rate lookup fails for postal codes with spaces",
+    "summary": "UK postcodes fail validation during checkout shipping estimate.",
+    "service": "shipping-api",
+    "repository": "acme/shipping-api",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "13131313abcdef0123456789abcdef0123456789"
+        ],
+        "files": [
+          "src/shipping/postcodes.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {},
+      "fault": {
+        "mode": "timeout",
+        "fail_times": null
+      },
+      "pre_trip_cutoff": false
+    },
+    "database": {
+      "fixture_data": {
+        "views": [
+          "v_shipping_validation_errors"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Regex in src/shipping/postcodes.py rejects internal spaces.",
+    "non_technical_summary": "UK shipping estimates failed because postal codes with spaces were rejected. Server logs were temporarily unavailable, but code and DB metrics confirm the fix.",
+    "technical_report": "src/shipping/postcodes.py (commit 1313131) strips only outer whitespace; v_shipping_validation_errors confirms UK failures.",
+    "confidence": 0.81,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1313131",
+        "url": null
+      },
+      {
+        "source": "database",
+        "identifier": "v_shipping_validation_errors",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Normalize internal spaces in postcode validator",
+      "description": "Allows standard UK postcode formatting.",
+      "files": [
+        "src/shipping/postcodes.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [
+      "server_logs"
+    ],
+    "expected_skipped_servers": [
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.7,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1313131",
+      "v_shipping_validation_errors"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

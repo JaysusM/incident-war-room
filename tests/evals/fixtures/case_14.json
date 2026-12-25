@@ -1,0 +1,97 @@
+{
+  "case_id": "case_14",
+  "category": "degradation_optional_mcp",
+  "title": "Sentry HTTP 500 degrades cleanly while GitLab remains healthy",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-14",
+    "source": "chat",
+    "title": "PDF receipt generation crashes on empty line-item note",
+    "summary": "Receipt renderer fails with TypeError when item.note is None.",
+    "service": "receipts-svc",
+    "repository": "acme/receipts-svc",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "gitlab": {
+      "fixture_data": {
+        "commits": [
+          "14141414fedcba9876543210fedcba9876543210"
+        ],
+        "files": [
+          "src/receipts/pdf.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "sentry": {
+      "fixture_data": {},
+      "fault": {
+        "mode": "server_error_500",
+        "fail_times": null
+      },
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "None note passed to wrap() in src/receipts/pdf.py.",
+    "non_technical_summary": "PDF receipts failed when an item had no note. Sentry was unavailable, but the code defect is clear and a Merge Request is ready.",
+    "technical_report": "Commit 1414141 passes item.note directly without `or ''`.",
+    "confidence": 0.8,
+    "citations": [
+      {
+        "source": "gitlab",
+        "identifier": "1414141",
+        "url": null
+      },
+      {
+        "source": "gitlab",
+        "identifier": "src/receipts/pdf.py",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "gitlab",
+      "repository": null,
+      "base_branch": null,
+      "title": "Coalesce None item notes in PDF receipt renderer",
+      "description": "Defaults None notes to empty string before wrapping.",
+      "files": [
+        "src/receipts/pdf.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [
+      "sentry"
+    ],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "server_logs"
+    ],
+    "min_confidence": 0.7,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1414141",
+      "src/receipts/pdf.py"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

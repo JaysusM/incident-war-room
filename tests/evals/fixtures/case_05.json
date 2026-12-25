@@ -1,0 +1,116 @@
+{
+  "case_id": "case_05",
+  "category": "bug_investigation",
+  "title": "Race condition in inventory reservation lock",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-05",
+    "source": "chat",
+    "title": "Overselling flash-sale SKU-900 under concurrent checkouts",
+    "summary": "Two parallel requests both reserved the final unit of SKU-900.",
+    "service": "inventory-service",
+    "repository": "acme/inventory-service",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "55aa66bb77cc88dd99ee00ff1122334455667788"
+        ],
+        "files": [
+          "src/inventory/reservations.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-inv-505a"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "database": {
+      "fixture_data": {
+        "views": [
+          "v_inventory_negative_stock"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Non-atomic read-then-decrement in src/inventory/reservations.py.",
+    "non_technical_summary": "Simultaneous purchases of the last item both succeeded due to a missing reservation lock. A fix using atomic row locking is proposed.",
+    "technical_report": "trace-inv-505a and v_inventory_negative_stock confirm concurrent decrement in src/inventory/reservations.py (commit 55aa66b) without SELECT FOR UPDATE.",
+    "confidence": 0.88,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "55aa66b",
+        "url": null
+      },
+      {
+        "source": "github",
+        "identifier": "src/inventory/reservations.py",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-inv-505a",
+        "url": null
+      },
+      {
+        "source": "database",
+        "identifier": "v_inventory_negative_stock",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Use SELECT FOR UPDATE when reserving inventory units",
+      "description": "Prevents double-reservation under concurrent checkout.",
+      "files": [
+        "src/inventory/reservations.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "55aa66b",
+      "src/inventory/reservations.py",
+      "trace-inv-505a",
+      "v_inventory_negative_stock"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

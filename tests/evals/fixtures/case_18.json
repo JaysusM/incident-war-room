@@ -1,0 +1,98 @@
+{
+  "case_id": "case_18",
+  "category": "vague_and_redaction",
+  "title": "Hallucinated commit SHA and trace ID are flagged unverified by CitationVerifier",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-18",
+    "source": "chat",
+    "title": "Sporadic 502 on /api/v2/reports",
+    "summary": "A few 502s appeared during deploy window; verify evidence carefully.",
+    "service": "reports-api",
+    "repository": "acme/reports-api",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "18181818aaaa0000bbbb1111cccc2222dddd3333"
+        ],
+        "files": [
+          "src/reports/handler.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-rep-1818"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Partial evidence during deploy window in src/reports/handler.py.",
+    "non_technical_summary": "Brief 502 responses occurred during a deployment window; further telemetry is needed before proposing any code change.",
+    "technical_report": "Confirmed commit 1818181 and trace-rep-1818; model also referenced unverified deadbeef999 and trace-hallucinated-999.",
+    "confidence": 0.4,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1818181",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-rep-1818",
+        "url": null
+      },
+      {
+        "source": "github",
+        "identifier": "deadbeef999",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-hallucinated-999",
+        "url": null
+      }
+    ],
+    "proposed_pr": null
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": false,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.0,
+    "max_confidence": 0.5,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1818181",
+      "trace-rep-1818"
+    ],
+    "expected_unverified_citations": [
+      "deadbeef999",
+      "trace-hallucinated-999"
+    ],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

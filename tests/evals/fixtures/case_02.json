@@ -1,0 +1,124 @@
+{
+  "case_id": "case_02",
+  "category": "bug_investigation",
+  "title": "Null-handling regression on fixed_amount promo code SAVE20",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-02",
+    "source": "chat",
+    "title": "Checkout 500 on SAVE20 promo code",
+    "summary": "POST /checkout returns 500 whenever promo SAVE20 is applied.",
+    "service": "checkout-service",
+    "repository": "acme/checkout-service",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "8f3a21c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f"
+        ],
+        "files": [
+          "src/checkout/pricing.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-checkout-9f41a"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "database": {
+      "fixture_data": {
+        "views": [
+          "v_checkout_errors_summary",
+          "v_active_promo_codes"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "apply_promo divides None percent for fixed_amount promos.",
+    "non_technical_summary": "Fixed-dollar discount codes like SAVE20 failed at checkout because the calculator assumed every promo had a percentage value. A fix PR is ready.",
+    "technical_report": "Trace trace-checkout-9f41a shows TypeError in src/checkout/pricing.py (commit 8f3a21c); v_active_promo_codes confirms SAVE20 has percent=NULL.",
+    "confidence": 0.95,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "8f3a21c",
+        "url": null
+      },
+      {
+        "source": "github",
+        "identifier": "src/checkout/pricing.py",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-checkout-9f41a",
+        "url": null
+      },
+      {
+        "source": "database",
+        "identifier": "v_active_promo_codes",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Handle fixed_amount promos in apply_promo",
+      "description": "Branch on discount_type before reading percent.",
+      "files": [
+        "src/checkout/pricing.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [
+    {
+      "actor": "telegram:lead-dev",
+      "decision": "approve",
+      "platform": "telegram",
+      "expect_outcome": "executed"
+    }
+  ],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.85,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "8f3a21c",
+      "src/checkout/pricing.py",
+      "trace-checkout-9f41a",
+      "v_active_promo_codes"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 1
+  }
+}

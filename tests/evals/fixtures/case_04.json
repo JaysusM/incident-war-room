@@ -1,0 +1,117 @@
+{
+  "case_id": "case_04",
+  "category": "bug_investigation",
+  "title": "Broken config key in notification worker (dismissed cleanly)",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-04",
+    "source": "chat",
+    "title": "Push notifications failing with KeyError SMTP_TIMEOUT",
+    "summary": "Notification worker crashes reading SMTP_TIMEOUT_MS vs SMTP_TIMEOUT.",
+    "service": "notify-worker",
+    "repository": "acme/notify-worker",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "11223344556677889900aabbccddeeff00112233"
+        ],
+        "files": [
+          "src/notify/config.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "sentry": {
+      "fixture_data": {
+        "issues": [
+          "SENTRY-4041"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "linear": {
+      "fixture_data": {
+        "issues": [
+          "ENG-404"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Mismatched config key in src/notify/config.py.",
+    "non_technical_summary": "Notifications stopped sending after a settings key rename mismatch. A small code fix is proposed for developer review.",
+    "technical_report": "SENTRY-4041 and ENG-404 show KeyError in src/notify/config.py (commit 1122334).",
+    "confidence": 0.9,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1122334",
+        "url": null
+      },
+      {
+        "source": "sentry",
+        "identifier": "SENTRY-4041",
+        "url": null
+      },
+      {
+        "source": "linear",
+        "identifier": "ENG-404",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Align SMTP_TIMEOUT_MS config key lookup",
+      "description": "Reads SMTP_TIMEOUT_MS with fallback default.",
+      "files": [
+        "src/notify/config.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [
+    {
+      "actor": "telegram:lead-dev",
+      "decision": "dismiss",
+      "platform": "telegram",
+      "expect_outcome": "dismissed"
+    }
+  ],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "server_logs"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1122334",
+      "SENTRY-4041",
+      "ENG-404"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

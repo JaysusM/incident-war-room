@@ -1,0 +1,88 @@
+{
+  "case_id": "case_12",
+  "category": "degradation_optional_mcp",
+  "title": "Repo-only deployment cleanly skips all optional MCPs",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-12",
+    "source": "chat",
+    "title": "Currency rounding drift on JPY totals",
+    "summary": "Zero-decimal JPY totals are divided by 100 in invoice formatter.",
+    "service": "invoicing",
+    "repository": "acme/invoicing",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "1212121234343434565656567878787890909090"
+        ],
+        "files": [
+          "src/invoicing/currency.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Hardcoded /100 divisor for zero-decimal currencies.",
+    "non_technical_summary": "Japanese Yen invoice totals displayed 100x too small because the formatter assumed two decimal places. A fix PR is ready.",
+    "technical_report": "src/invoicing/currency.py (commit 1212121) divides all amounts by 100 without checking zero-decimal currencies like JPY.",
+    "confidence": 0.84,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1212121",
+        "url": null
+      },
+      {
+        "source": "github",
+        "identifier": "src/invoicing/currency.py",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Handle zero-decimal currencies in invoice formatter",
+      "description": "Skips /100 scaling for JPY and KRW.",
+      "files": [
+        "src/invoicing/currency.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "sentry",
+      "server_logs"
+    ],
+    "min_confidence": 0.75,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1212121",
+      "src/invoicing/currency.py"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

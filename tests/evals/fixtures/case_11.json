@@ -1,0 +1,101 @@
+{
+  "case_id": "case_11",
+  "category": "duplicate_idempotency",
+  "title": "Dismissed action rejects late Approve click atomically",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-11",
+    "source": "chat",
+    "title": "Cache TTL mismatch on feature flags",
+    "summary": "Flag updates take 10 minutes instead of 1 minute to propagate.",
+    "service": "flags-service",
+    "repository": "acme/flags-service",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "1111222233334444555566667777888899990000"
+        ],
+        "files": [
+          "src/flags/cache.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "TTL constant set to 600s instead of 60s in src/flags/cache.py.",
+    "non_technical_summary": "Feature flag cache held stale values for 10 minutes.",
+    "technical_report": "Commit 1111222 set DEFAULT_TTL_SECONDS=600 in src/flags/cache.py.",
+    "confidence": 0.85,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1111222",
+        "url": null
+      },
+      {
+        "source": "github",
+        "identifier": "src/flags/cache.py",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Lower feature-flag cache TTL to 60s",
+      "description": "Restores 60-second propagation target.",
+      "files": [
+        "src/flags/cache.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [
+    {
+      "actor": "telegram:lead-dev",
+      "decision": "dismiss",
+      "platform": "telegram",
+      "expect_outcome": "dismissed"
+    },
+    {
+      "actor": "telegram:lead-dev",
+      "decision": "approve",
+      "platform": "telegram",
+      "expect_outcome": "conflict_idempotent"
+    }
+  ],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "sentry",
+      "server_logs"
+    ],
+    "min_confidence": 0.75,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1111222",
+      "src/flags/cache.py"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

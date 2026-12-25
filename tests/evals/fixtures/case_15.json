@@ -1,0 +1,105 @@
+{
+  "case_id": "case_15",
+  "category": "degradation_optional_mcp",
+  "title": "Database HTTP 429 rate-limit degrades cleanly while GitHub & logs succeed",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-15",
+    "source": "chat",
+    "title": "Webhook retry backoff overflows integer limit",
+    "summary": "Retry scheduler fails after attempt 32 with OverflowError.",
+    "service": "webhook-dispatcher",
+    "repository": "acme/webhook-dispatcher",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "15151515aaaa1111bbbb2222cccc3333dddd4444"
+        ],
+        "files": [
+          "src/webhooks/backoff.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-wh-1515"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "database": {
+      "fixture_data": {},
+      "fault": {
+        "mode": "rate_limit_429",
+        "fail_times": null
+      },
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Unbounded exponential backoff in src/webhooks/backoff.py.",
+    "non_technical_summary": "Repeated webhook retries hit an arithmetic overflow. Database diagnostics were rate-limited, but logs and code pinpoint the fix.",
+    "technical_report": "trace-wh-1515 confirms OverflowError in src/webhooks/backoff.py (1515151).",
+    "confidence": 0.83,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "1515151",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-wh-1515",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Cap webhook retry backoff at 3600 seconds",
+      "description": "Bounds exponential delay before computing 2 ** attempt.",
+      "files": [
+        "src/webhooks/backoff.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [
+      "database"
+    ],
+    "expected_skipped_servers": [
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.7,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "1515151",
+      "trace-wh-1515"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

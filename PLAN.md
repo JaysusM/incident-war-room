@@ -175,7 +175,7 @@ uv run pytest tests/unit/test_formatting.py tests/unit/test_adapters.py tests/in
 
 ---
 
-## Phase 5 — Replayable 25-Case Eval Harness & FDE Docs
+## Phase 5 — Replayable 25-Case Eval Harness & FDE Docs *(Complete)*
 
 ### Objective
 Build a deterministic, offline-replayable 25-case evaluation suite testing real internal bug investigations, optional MCP outages, secret redaction, SQL-write blocking, protected PR path blocking, and adversarial payload containment, alongside production FDE documentation in `README.md`.

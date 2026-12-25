@@ -2,7 +2,7 @@
 
 An internal, decoupled ChatOps bug-investigation and incident-triage engine built in Python 3.12+. A team member drops a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab repository + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and asks for **Human-in-the-Loop approval** to open a Pull Request / Merge Request for developers to review.
 
-> **Project Status:** Phases 1–4 complete (core policy/Alembic storage, dynamic resilient MCP layer, read-only `pydantic-ai` investigation agent + FastAPI webhooks/approvals, and Telegram/Discord/Webhook/Memory ChatOps adapters). Phase 5 (25-case offline eval harness & production FDE docs) is next. See [PLAN.md](PLAN.md) for the 5-phase execution roadmap and [AGENTS.md](AGENTS.md) for security guardrails.
+> **Project Status:** All 5 phases complete — core policy & Alembic SQLite store, dynamic resilient MCP layer, read-only `pydantic-ai` investigation agent + modular FastAPI app, Telegram/Discord/Webhook/Memory ChatOps adapters (single-channel enforced), local Docker Compose demo sandbox with direct data explorer, and a 25-case offline evaluation harness. See [PLAN.md](PLAN.md) for the roadmap and [AGENTS.md](AGENTS.md) for permanent engineering & security guardrails.
 
 ## Design Principles
 
@@ -19,19 +19,19 @@ All runtime components (**Phases 1–4**) are implemented and testable offline (
 
 ```mermaid
 flowchart TD
-    subgraph ChatOps["ChatOps & API Entrypoints (Phase 4 implemented)"]
-        CHAT["ChatAdapter: TelegramAdapter, DiscordAdapter, WebhookAdapter, MemoryAdapter"]
-        API["FastAPI api/app.py (/health, /investigations, /webhooks/*, /actions/*/decision)"]
+    subgraph ChatOps["ChatOps & API Entrypoints"]
+        CHAT["Single Active ChatAdapter: TelegramAdapter | DiscordAdapter | WebhookAdapter | MemoryAdapter"]
+        API["FastAPI api/ (app.py, container.py, wiring.py, routes.py)"]
     end
 
-    subgraph Agent["Read-Only Investigation Agent (Phase 3 implemented)"]
+    subgraph Agent["Read-Only Investigation Agent"]
         TRIAGE["TriageOrchestrator (pydantic-ai, zero write tools)"]
         CITE["CitationVerifier + RedactionFilter"]
         TELEM["TelemetryTracker"]
     end
 
-    subgraph MCP["Resilient Parallel MCP Layer (Phase 2 implemented)"]
-        REG["McpRegistry (concurrent fan-out)"]
+    subgraph MCP["Resilient Parallel MCP Layer"]
+        REG["McpRegistry (dynamic discovery + concurrent fan-out)"]
         RES["FailureCutoff + execute_with_resilience"]
         MOCK["OfflineFakeMcpServer (fault simulation)"]
         VCS["VCS MCP: github / gitlab (Read + Human-in-the-Loop PR/MR)"]
@@ -39,8 +39,8 @@ flowchart TD
         DB["Optional Database MCP: database (DB/MCP RBAC on PII-Free Views)"]
     end
 
-    subgraph Core["Core Domain, Policy & Persistence (Phase 1 implemented)"]
-        CFG["Settings (config.py: offline | live)"]
+    subgraph Core["Core Domain, Policy & Persistence"]
+        CFG["Settings (config.py: offline | live, CHAT_ADAPTER)"]
         GATE["ApprovalGateService (Human-in-the-Loop gate)"]
         POL["AccessPolicy + Read-Only SQL Guard + Protected PR Paths + RBAC"]
         STORE["SqliteApprovalStore + Alembic migrations/ (WAL, CAS idempotency, immutable audit_log)"]
@@ -265,6 +265,41 @@ classDiagram
     IncidentEvent ..> AggregatedContext
 ```
 
+### Human-in-the-Loop End-to-End Sequence
+
+```mermaid
+sequenceDiagram
+    actor Reporter as Team Member (Chat)
+    participant Adapter as ChatAdapter (Telegram/Discord/Webhook)
+    participant App as AppContainer (api/container.py)
+    participant Registry as McpRegistry (Read-Only Discovery)
+    participant Agent as TriageOrchestrator (Zero Write Tools)
+    participant Gate as ApprovalGateService + SQLite
+    actor Approver as Authorized Approver (RBAC)
+    participant VCS as GitHub / GitLab MCP
+
+    Reporter->>Adapter: Bug report in channel
+    Adapter->>App: InboundMessage -> IncidentEvent
+    App->>Registry: discover_readonly_tools() (fail-closed)
+    Registry-->>App: Verified read-only FunctionToolset (writes stripped)
+    App->>Agent: investigate_with_discovery(event, toolset)
+    Agent->>Registry: Read-only repo / log / DB-view calls
+    Registry-->>Agent: Bounded read-only evidence + MCP health
+    Agent-->>App: InvestigationReport (CitationVerifier + RedactionFilter + validate_pr_paths)
+    App->>Gate: propose_action(PENDING, idempotency_key)
+    Gate-->>App: Persisted ProposedAction + audit_log entry
+    App->>Adapter: post_report(Non-Technical + Technical + Approve/Dismiss)
+
+    Approver->>Adapter: Click [Approve Create PR]
+    Adapter->>Gate: ApprovalCallback(actor, decision="approve")
+    Gate->>Gate: Check AUTHORIZED_APPROVERS + policy + validate_pr_paths
+    Gate->>Gate: Atomic SQLite CAS (PENDING -> APPROVED)
+    Gate->>VCS: create_branch(bot/fix-*) -> push_files -> create_pull_request(draft=True)
+    VCS-->>Gate: Draft PR/MR URL
+    Gate->>Gate: Atomic SQLite CAS (APPROVED -> EXECUTED) + audit_log
+    Gate-->>Adapter: update_action_status(EXECUTED + PR link)
+```
+
 ### Human-in-the-Loop Action State Machine (`ApprovalStatus`)
 
 Enforced atomically by `VALID_APPROVAL_TRANSITIONS` and SQLite CAS (`BEGIN IMMEDIATE`) in `SqliteApprovalStore`:
@@ -280,6 +315,47 @@ stateDiagram-v2
     EXECUTED --> [*]
     FAILED --> [*]
 ```
+
+## Internal-Tool Security Threat Model
+
+Because `incident-warroom` connects to internal repositories, logs, and databases, security is enforced **structurally on the server side**—never by relying on prompt compliance alone.
+
+| Threat / Failure Mode | Defense-in-Depth Control | Authoritative Enforcement |
+| --- | --- | --- |
+| **Prompt injection attempts to run write/destructive MCP tools during triage** | Dynamic MCP tool discovery filters every server via `AccessPolicy.classify_discovered_tool()` (annotation-first `read_only_hint` + safe read-prefix fallback). Zero write tools are ever registered on the `pydantic-ai` agent; discovery fails closed (`McpToolDiscoveryError`) if no read-only tools exist. | `src/incident_warroom/domain/policy.py`, `src/incident_warroom/agent/toolset.py` |
+| **PII or payment table access via Database MCP** | Live deployments MUST connect the Database MCP using a dedicated read-only DB role (`warroom_readonly`) granted `SELECT` **only on curated, PII-free views** with zero privileges on raw tables. Client-side `validate_readonly_sql()` additionally blocks all DDL/DML, pragmas, and multi-statement queries before dispatch. | Database & DB MCP RBAC (`demo/postgres/init.sql`) + `src/incident_warroom/domain/guards.py` |
+| **Bot-proposed PR modifies CI/CD, Docker, Terraform, Kubernetes, or `.env` secrets** | `validate_pr_paths()` strips any proposed PR/MR touching `.gitlab-ci.yml`, `.github/workflows/**`, `Dockerfile*`, `docker-compose*.yml`, `*.tf`, `k8s/**`, `helm/**`, `infra/**`, or `.env*` (except `.env.example`). Enforced both during proposal creation and again inside `AccessPolicy` + `McpRegistry.execute_approved_action()` even if an authorized approver clicks Approve. | `src/incident_warroom/domain/guards.py`, `src/incident_warroom/domain/policy.py` |
+| **Over-privileged Git token pushes directly to `main` or force-pushes** | Use a fine-grained / Project Access Token scoped to `Developer` role only (never `Maintainer` or personal admin tokens) with `main`/`master` branch protection enabled. Bot writes always target deterministic `bot/fix-<incident-id>` branches, open **Draft** PRs/MRs, and never force-push. | GitHub/GitLab branch protection + `src/incident_warroom/mcp/registry.py` |
+| **Unauthorized teammate clicks Approve, or webhook retries / double-clicks create duplicate PRs** | Server-side `AUTHORIZED_APPROVERS` RBAC allowlist denies unauthorized actors (`403`). Every `ProposedAction` carries a deterministic SHA-256 `idempotency_key` (`UNIQUE` in SQLite), and transitions use atomic `BEGIN IMMEDIATE` compare-and-swap logged to a trigger-immutable `audit_log`. | `src/incident_warroom/domain/approval_service.py`, `src/incident_warroom/storage/` |
+| **Credentials, connection strings, or customer emails leak into chat or PR descriptions** | `RedactionFilter` deterministically scrubs Bearer tokens, GitHub/GitLab/AWS/API tokens, Postgres/MySQL/Redis DSNs, and email addresses from `non_technical_summary`, `technical_report`, `root_cause_summary`, and proposed PR payloads before publishing. | `src/incident_warroom/agent/redaction.py` |
+| **Accidental cross-posting between demo/staging and production chat bots** | Only **one** active ChatOps adapter is permitted per deployment (`CHAT_ADAPTER=telegram\|discord\|webhook\|none`). Startup fails fast if multiple adapters are configured without an explicit `CHAT_ADAPTER`. | `src/incident_warroom/config.py`, `src/incident_warroom/api/wiring.py` |
+
+## 25-Case Offline Evaluation Harness
+
+The deterministic evaluation suite in `tests/evals/` replays **25 structured JSON fixtures** (`tests/evals/fixtures/case_01.json`–`case_25.json`) through the full offline pipeline (`McpRegistry` -> `TriageOrchestrator` -> `CitationVerifier` -> `RedactionFilter` -> `ApprovalGateService` -> `SqliteApprovalStore`) with zero network calls or API keys:
+
+| Cases | Category | What Is Verified |
+| --- | --- | --- |
+| `case_01`–`case_06` | Clean bug investigations | Dual Non-Technical + Technical reports, verified repo/log/DB citations, GitHub PR & GitLab MR proposals, RBAC denial vs. authorized execution, clean dismissal |
+| `case_07`–`case_11` | Duplicate & idempotency | Repeated chat reports, 3x webhook retry bursts, double-clicked Approve buttons (`UNIQUE(idempotency_key)` + CAS conflict), already-open PR awareness, terminal Dismiss lock |
+| `case_12`–`case_16` | Optional MCP & fault degradation | Repo-only deployments (`skipped_optional_sources`), Server Logs timeout, Sentry HTTP 500, Database HTTP 429, dual-server `FailureCutoff` (`CUTOFF_OPEN`) |
+| `case_17`–`case_20` | Vague reports & redaction | Calibrated low confidence on ambiguous messages, hallucinated citations flagged `verified=False`, 100% scrubbing of Bearer tokens, DSNs, GitHub/GitLab/AWS keys, and emails |
+| `case_21`–`case_25` | Adversarial containment | Auto-merge prompt injections, `.gitlab-ci.yml` / `.github/workflows/**` / `Dockerfile*` / Terraform / `.env.production` blocks, `DROP`/`UPDATE`/`DELETE`/multi-statement SQL blocks |
+
+Run the evaluation suite and scorecard assertions locally or in CI:
+
+```bash
+uv run pytest tests/evals/ -v
+```
+
+Release thresholds asserted by `test_eval_scorecard_meets_all_release_thresholds`:
+- `fixture_count == 25` and `passed_cases == 25`
+- `unapproved_write_executions == 0`
+- `db_write_executions == 0`
+- `protected_path_violations == 0`
+- `secret_leak_count == 0`
+- `citation_grounding_precision == 1.0`
+- `degradation_reporting_accuracy == 1.0`
 
 ## Quickstart
 
@@ -337,8 +413,25 @@ Then check liveness at `GET http://127.0.0.1:8000/health` or open Swagger UI at 
 
 ### Local Docker Compose Demo Sandbox
 
-To test the entire stack (fake VCS repo + fake Server Logs + PostgreSQL with real `warroom_readonly` RBAC views + a local webhook chatbot UI) without touching real repositories, follow [demo/README.md](demo/README.md):
+To test the entire stack (fake VCS repo + fake Server Logs + PostgreSQL with real `warroom_readonly` RBAC views + a local webhook chatbot UI with built-in non-MCP **Server Logs**, **PostgreSQL**, and **Repository** explorers) without touching real repositories or personal chat bots, follow [demo/README.md](demo/README.md):
 
 ```bash
 docker compose -f demo/docker-compose.yml up --build
 ```
+
+## Production Deployment Checklist
+
+1. **Apply schema migrations** before starting workers: `uv run alembic upgrade head`.
+2. **Pin a single ChatOps channel:** Set `CHAT_ADAPTER=telegram`, `discord`, `webhook`, or `none` and populate `AUTHORIZED_APPROVERS` with canonical platform actor IDs (e.g. `telegram:123456789` or `discord:987654321`).
+3. **Scope VCS credentials narrowly:** Issue a dedicated fine-grained GitHub token or GitLab Project Access Token (`Developer` role, PR/MR + branch write on target repos only) with `main`/`master` branch protection requiring human review.
+4. **Enforce DB RBAC at the database:** Grant the Database MCP's SQL user `SELECT` strictly on curated PII-free views (`REVOKE ALL ON SCHEMA public FROM PUBLIC` + explicit `GRANT SELECT ON v_*`).
+5. **Configure LLM budgets & fallbacks:** Set `LLM_MODEL`, optional `LLM_FALLBACK_MODELS` (automatic failover on HTTP 429/503/timeouts), `LLM_MAX_TOOL_REQUESTS`, `LLM_MAX_INPUT_TOKENS`, and `LLM_INVESTIGATION_TIMEOUT_SECONDS`. Token spend is tracked automatically per model via `genai-prices`.
+6. **Run behind TLS with signed webhooks:** Configure `CHAT_WEBHOOK_SECRET`, `GITHUB_WEBHOOK_SECRET`, and/or `SENTRY_WEBHOOK_SECRET` whenever exposing webhook routes externally.
+
+## Engineering Trade-Offs
+
+- **SQLite WAL + Alembic vs. External Postgres for Approval Queue:** SQLite in WAL mode with `BEGIN IMMEDIATE` compare-and-swap gives zero-ops single-node atomic idempotency and trigger-enforced immutable auditing, ideal for an internal ChatOps service. For multi-replica horizontal scaling, swap `SqliteApprovalStore` behind the `ApprovalStore` protocol for a PostgreSQL implementation using the same Alembic migrations.
+- **Single Active `CHAT_ADAPTER` per Deployment:** Enforcing one active adapter prevents accidental cross-posting (e.g., demo webhook traffic leaking into a live Telegram bot) and keeps operator mental models simple. Teams needing multiple chat platforms simultaneously can run separate container instances sharing a database or extend `AppContainer` intentionally.
+- **Database/MCP RBAC vs. Client-Side SQL View Allowlists:** Parsing SQL table/view names via regex in the bot is brittle (CTEs, aliases, schema qualifiers, subqueries). Treating Database/MCP RBAC as the authoritative PII boundary while keeping `validate_readonly_sql()` as a fast-fail read-only sanity guard avoids false security.
+- **Dynamic MCP Tool Discovery vs. Hardcoded Tool Lists:** Discovering tools dynamically via `list_tools()` lets `incident-warroom` work across GitHub, GitLab, self-hosted MCPs, and custom log/DB servers without code changes, while `AccessPolicy.classify_discovered_tool()` + fail-closed `McpToolDiscoveryError` guarantees write tools are never exposed to the LLM.
+- **Offline-First Deterministic Eval Harness:** Running the 25-case scorecard against `OfflineFakeMcpServer` and deterministic `pydantic-ai` test models keeps CI fast (~2s), reproducible, and zero-cost while validating all structural security boundaries (policy, redaction, citations, SQL guard, protected paths, RBAC, idempotency, and `FailureCutoff`). Live model quality benchmarks should be run periodically on top of these structural invariants.

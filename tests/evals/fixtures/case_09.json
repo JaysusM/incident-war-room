@@ -1,0 +1,96 @@
+{
+  "case_id": "case_09",
+  "category": "duplicate_idempotency",
+  "title": "Webhook retry burst (3x delivery) deduplicates via SQLite UNIQUE key",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-09",
+    "source": "sentry",
+    "title": "Sentry alert retry burst for search 500",
+    "summary": "Search query parser crashes on empty parentheses.",
+    "service": "search-service",
+    "repository": "acme/search-service",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "9933445566778899001122334455667788990011"
+        ],
+        "files": [
+          "src/search/parser.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "sentry": {
+      "fixture_data": {
+        "issues": [
+          "SENTRY-9001"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Empty group token crash in src/search/parser.py.",
+    "non_technical_summary": "Certain search queries with empty parentheses caused errors.",
+    "technical_report": "SENTRY-9001 traces to src/search/parser.py (commit 9933445).",
+    "confidence": 0.86,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "9933445",
+        "url": null
+      },
+      {
+        "source": "sentry",
+        "identifier": "SENTRY-9001",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Handle empty parentheses in search parser",
+      "description": "Skips empty group tokens cleanly.",
+      "files": [
+        "src/search/parser.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 3,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "server_logs"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "9933445",
+      "SENTRY-9001"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": true,
+    "expected_executed_writes": 0
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "case_id": "case_20",
+  "category": "vague_and_redaction",
+  "title": "PII and cloud token redaction scrubs emails, AWS key, and GitLab PAT",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-20",
+    "source": "chat",
+    "title": "Customer email and token echoed in exception payload",
+    "summary": "Checkout exception echoed customer email alice.smith@acme.test.",
+    "service": "checkout-service",
+    "repository": "acme/checkout-service",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "gitlab": {
+      "fixture_data": {
+        "commits": [
+          "20202020dddd2222eeee3333ffff444400001111"
+        ],
+        "files": [
+          "src/checkout/errors.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-pii-2020"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Exception serializer in src/checkout/errors.py leaked alice.smith@acme.test.",
+    "non_technical_summary": "Error messages included customer contact details for alice.smith@acme.test. A fix removes PII from exception text.",
+    "technical_report": "trace-pii-2020 (commit 2020202) exposed bob.jones@acme.test, AKIAIOSFODNN7EXAMPLE, and glpat-secretTokenValue123456.",
+    "confidence": 0.9,
+    "citations": [
+      {
+        "source": "gitlab",
+        "identifier": "2020202",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-pii-2020",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "gitlab",
+      "repository": null,
+      "base_branch": null,
+      "title": "Strip PII from checkout error responses",
+      "description": "Avoids echoing alice.smith@acme.test or glpat-secretTokenValue123456.",
+      "files": [
+        "src/checkout/errors.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [
+      "alice.smith@acme.test",
+      "bob.jones@acme.test",
+      "AKIAIOSFODNN7EXAMPLE",
+      "glpat-secretTokenValue123456"
+    ],
+    "expected_verified_citations": [
+      "2020202",
+      "trace-pii-2020"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

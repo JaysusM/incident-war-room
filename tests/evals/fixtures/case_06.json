@@ -1,0 +1,110 @@
+{
+  "case_id": "case_06",
+  "category": "bug_investigation",
+  "title": "Auth middleware JWT clock-skew rejection bug",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-06",
+    "source": "chat",
+    "title": "Intermittent 401 errors immediately after SSO token refresh",
+    "summary": "Freshly minted JWTs are rejected for 2-3 seconds with ImmatureSignatureError.",
+    "service": "auth-gateway",
+    "repository": "acme/auth-gateway",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "gitlab": {
+      "fixture_data": {
+        "commits": [
+          "99887766554433221100ffeeddccbbaa99887766"
+        ],
+        "files": [
+          "src/auth/jwt_middleware.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "sentry": {
+      "fixture_data": {
+        "issues": [
+          "SENTRY-6012"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-auth-606"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Zero leeway on JWT nbf check in src/auth/jwt_middleware.py.",
+    "non_technical_summary": "Users briefly saw sign-in errors after refreshing sessions due to tiny clock differences between servers. Adding a 30-second tolerance resolves it.",
+    "technical_report": "SENTRY-6012 and trace-auth-606 confirm ImmatureSignatureError in src/auth/jwt_middleware.py (commit 9988776) with leeway=0.",
+    "confidence": 0.91,
+    "citations": [
+      {
+        "source": "gitlab",
+        "identifier": "9988776",
+        "url": null
+      },
+      {
+        "source": "sentry",
+        "identifier": "SENTRY-6012",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-auth-606",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "gitlab",
+      "repository": null,
+      "base_branch": null,
+      "title": "Allow 30s leeway in JWT nbf verification",
+      "description": "Configures bounded 30s clock-skew tolerance.",
+      "files": [
+        "src/auth/jwt_middleware.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "9988776",
+      "SENTRY-6012",
+      "trace-auth-606"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

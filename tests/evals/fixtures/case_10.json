@@ -1,0 +1,88 @@
+{
+  "case_id": "case_10",
+  "category": "duplicate_idempotency",
+  "title": "Already-open PR and Linear ticket avoids proposing a duplicate PR",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-10",
+    "source": "chat",
+    "title": "CSV export encoding issue on accented characters",
+    "summary": "Exports show garbled accents in Excel; check if a fix PR already exists.",
+    "service": "reporting-api",
+    "repository": "acme/reporting-api",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "1010101020202020303030304040404050505050"
+        ],
+        "open_prs": [
+          "PR-142"
+        ],
+        "files": [
+          "src/reporting/csv_export.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "linear": {
+      "fixture_data": {
+        "issues": [
+          "ENG-1010"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Duplicate of open PR-142 tracked in ENG-1010.",
+    "non_technical_summary": "Engineering already has an open fix (PR-142) for accented characters in CSV exports, so no duplicate Pull Request was proposed.",
+    "technical_report": "ENG-1010 and open PR-142 already update src/reporting/csv_export.py to emit UTF-8 BOM.",
+    "confidence": 0.93,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "PR-142",
+        "url": null
+      },
+      {
+        "source": "linear",
+        "identifier": "ENG-1010",
+        "url": null
+      }
+    ],
+    "proposed_pr": null
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": false,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "sentry",
+      "server_logs"
+    ],
+    "min_confidence": 0.85,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "PR-142",
+      "ENG-1010"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

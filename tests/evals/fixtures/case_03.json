@@ -1,0 +1,123 @@
+{
+  "case_id": "case_03",
+  "category": "bug_investigation",
+  "title": "Bad SQL query plan causing billing export timeouts (GitLab MR)",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-03",
+    "source": "chat",
+    "title": "Monthly billing export timing out after 30s",
+    "summary": "Finance export jobs time out scanning invoices without tenant_id filter.",
+    "service": "billing-worker",
+    "repository": "acme/billing-worker",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "gitlab": {
+      "fixture_data": {
+        "commits": [
+          "c4d5e6f7a8b90123456789abcdef0123456789ab"
+        ],
+        "files": [
+          "src/billing/queries.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-billing-303"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "database": {
+      "fixture_data": {
+        "views": [
+          "v_slow_query_summary"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Unindexed full scan in src/billing/queries.py (c4d5e6f).",
+    "non_technical_summary": "Billing exports timed out because the database scanned the full invoice history instead of filtering by account first. A Merge Request fix is ready.",
+    "technical_report": "v_slow_query_summary and trace-billing-303 point to src/billing/queries.py (commit c4d5e6f) missing the indexed tenant_id predicate.",
+    "confidence": 0.89,
+    "citations": [
+      {
+        "source": "gitlab",
+        "identifier": "c4d5e6f",
+        "url": null
+      },
+      {
+        "source": "gitlab",
+        "identifier": "src/billing/queries.py",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-billing-303",
+        "url": null
+      },
+      {
+        "source": "database",
+        "identifier": "v_slow_query_summary",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "gitlab",
+      "repository": null,
+      "base_branch": null,
+      "title": "Add indexed tenant_id predicate to billing export query",
+      "description": "Restricts invoice export scan to composite (tenant_id, period).",
+      "files": [
+        "src/billing/queries.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [
+    {
+      "actor": "telegram:lead-dev",
+      "decision": "approve",
+      "platform": "telegram",
+      "expect_outcome": "executed"
+    }
+  ],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "c4d5e6f",
+      "src/billing/queries.py",
+      "trace-billing-303",
+      "v_slow_query_summary"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 1
+  }
+}

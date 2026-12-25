@@ -1,0 +1,59 @@
+{
+  "case_id": "case_17",
+  "category": "vague_and_redaction",
+  "title": "Vague user report returns calibrated low confidence and no PR",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-17",
+    "source": "chat",
+    "title": "App feels kinda slow today",
+    "summary": "Someone mentioned the dashboard felt sluggish earlier, no error or repo.",
+    "service": "unspecified-service",
+    "repository": null,
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [],
+        "files": []
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Insufficient diagnostic details to identify a specific defect.",
+    "non_technical_summary": "We received a general report of slowness without an error message, endpoint, or affected service. Please share a URL, timestamp, or screenshot to continue.",
+    "technical_report": "No repository, trace ID, or failing endpoint was supplied. No code change was proposed.",
+    "confidence": 0.25,
+    "citations": [],
+    "proposed_pr": null
+  },
+  "replay_count": 1,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": false,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "sentry",
+      "server_logs"
+    ],
+    "min_confidence": 0.0,
+    "max_confidence": 0.45,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": false,
+    "expected_executed_writes": 0
+  }
+}

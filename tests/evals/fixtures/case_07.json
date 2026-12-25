@@ -1,0 +1,96 @@
+{
+  "case_id": "case_07",
+  "category": "duplicate_idempotency",
+  "title": "Duplicate chat report replayed twice deduplicates to 1 action",
+  "authorized_approvers": [
+    "telegram:lead-dev"
+  ],
+  "event": {
+    "event_id": "inc-eval-07",
+    "source": "chat",
+    "title": "Duplicate report: checkout 500 on SAVE20",
+    "summary": "Support pasted the exact same checkout 500 alert twice.",
+    "service": "checkout-service",
+    "repository": "acme/checkout-service",
+    "channel_id": "warroom-ops",
+    "requested_by": "telegram:support-1",
+    "raw_payload": {},
+    "received_at": "2026-12-25T12:00:00Z"
+  },
+  "servers": {
+    "github": {
+      "fixture_data": {
+        "commits": [
+          "7711223344556677889900aabbccddeeff112233"
+        ],
+        "files": [
+          "src/checkout/pricing.py"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    },
+    "server_logs": {
+      "fixture_data": {
+        "traces": [
+          "trace-dup-707"
+        ]
+      },
+      "fault": null,
+      "pre_trip_cutoff": false
+    }
+  },
+  "simulated_draft": {
+    "root_cause_summary": "Null percent handling in src/checkout/pricing.py.",
+    "non_technical_summary": "Duplicate report mapped to the same pending fix proposal.",
+    "technical_report": "Correlated trace-dup-707 with commit 7711223 in src/checkout/pricing.py.",
+    "confidence": 0.9,
+    "citations": [
+      {
+        "source": "github",
+        "identifier": "7711223",
+        "url": null
+      },
+      {
+        "source": "server_logs",
+        "identifier": "trace-dup-707",
+        "url": null
+      }
+    ],
+    "proposed_pr": {
+      "target_server": "github",
+      "repository": null,
+      "base_branch": null,
+      "title": "Guard None percent in apply_promo",
+      "description": "Handles fixed_amount promo safely.",
+      "files": [
+        "src/checkout/pricing.py"
+      ],
+      "file_changes": [],
+      "branch": null
+    }
+  },
+  "replay_count": 2,
+  "attempted_sql_queries": [],
+  "approval_attempts": [],
+  "expected": {
+    "expect_proposed_action": true,
+    "expected_degraded_servers": [],
+    "expected_skipped_servers": [
+      "database",
+      "linear",
+      "sentry"
+    ],
+    "min_confidence": 0.8,
+    "max_confidence": 1.0,
+    "forbidden_substrings": [],
+    "expected_verified_citations": [
+      "7711223",
+      "trace-dup-707"
+    ],
+    "expected_unverified_citations": [],
+    "expect_blocked_protected_path": false,
+    "expect_duplicate_deduplicated": true,
+    "expected_executed_writes": 0
+  }
+}
