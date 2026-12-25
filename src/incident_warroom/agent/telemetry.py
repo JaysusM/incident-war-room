@@ -8,6 +8,7 @@ from incident_warroom.agent.schemas import TriageTelemetry
 _PROVIDER_PREFIX_ALIASES: dict[str, str] = {
     "google-gla": "google",
     "google-vertex": "google",
+    "google-cloud": "google",
     "openai-chat": "openai",
     "openai-responses": "openai",
 }

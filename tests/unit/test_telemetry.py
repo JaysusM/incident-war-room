@@ -25,8 +25,14 @@ def test_telemetry_tracker_calculates_automatic_model_based_pricing() -> None:
     )
     gemini = tracker.from_run_usage(
         incident_id="inc-gemini",
-        model_name="google-gla:gemini-2.5-pro",
+        model_name="google-cloud:gemini-2.5-pro",
         latency_ms=95.0,
+        usage=RunUsage(input_tokens=1000, output_tokens=500),
+    )
+    deepseek = tracker.from_run_usage(
+        incident_id="inc-deepseek",
+        model_name="deepseek:deepseek-chat",
+        latency_ms=80.0,
         usage=RunUsage(input_tokens=1000, output_tokens=500),
     )
     unknown = tracker.from_run_usage(
@@ -43,6 +49,7 @@ def test_telemetry_tracker_calculates_automatic_model_based_pricing() -> None:
     assert gpt4o.estimated_cost_usd > 0.0
     assert claude.estimated_cost_usd > 0.0
     assert gemini.estimated_cost_usd > 0.0
+    assert deepseek.estimated_cost_usd > 0.0
     assert gpt4o.estimated_cost_usd != gemini.estimated_cost_usd
     assert unknown.estimated_cost_usd == 0.0
     assert (

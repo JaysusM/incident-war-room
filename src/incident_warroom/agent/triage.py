@@ -141,9 +141,14 @@ def truncate_tool_output(data: dict[str, Any], max_chars: int) -> dict[str, Any]
 
 
 def _normalize_model_id(model: Model | str) -> Model | str:
-    if isinstance(model, str) and model.strip().startswith("google-gla:"):
-        return f"google:{model.strip().removeprefix('google-gla:')}"
-    return model
+    if not isinstance(model, str):
+        return model
+    stripped = model.strip()
+    if stripped.startswith("google-gla:"):
+        return f"google:{stripped.removeprefix('google-gla:')}"
+    if stripped.startswith("google-vertex:"):
+        return f"google-cloud:{stripped.removeprefix('google-vertex:')}"
+    return stripped
 
 
 def build_readonly_toolset(

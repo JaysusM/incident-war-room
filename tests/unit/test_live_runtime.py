@@ -44,11 +44,19 @@ def test_apply_llm_api_keys_bridges_env_without_overwriting_existing(
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
 
     settings = Settings(
         openai_api_key=SecretStr("dotenv-openai-key"),
         anthropic_api_key=SecretStr("dotenv-anthropic-key"),
         gemini_api_key=SecretStr("dotenv-gemini-key"),
+        google_cloud_project="my-gcp-project",
+        google_cloud_location="global",
+        google_application_credentials="/tmp/sa.json",
+        deepseek_api_key=SecretStr("sk-deepseek-test"),
     )
     settings.apply_llm_api_keys()
 
@@ -56,6 +64,10 @@ def test_apply_llm_api_keys_bridges_env_without_overwriting_existing(
     assert os.environ["ANTHROPIC_API_KEY"] == "dotenv-anthropic-key"
     assert os.environ["GEMINI_API_KEY"] == "dotenv-gemini-key"
     assert os.environ["GOOGLE_API_KEY"] == "dotenv-gemini-key"
+    assert os.environ["GOOGLE_CLOUD_PROJECT"] == "my-gcp-project"
+    assert os.environ["GOOGLE_CLOUD_LOCATION"] == "global"
+    assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "/tmp/sa.json"
+    assert os.environ["DEEPSEEK_API_KEY"] == "sk-deepseek-test"
 
 
 def test_settings_treats_blank_env_values_as_none(monkeypatch: pytest.MonkeyPatch) -> None:

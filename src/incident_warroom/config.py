@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
+    google_api_key: SecretStr | None = None
+    google_cloud_project: str | None = None
+    google_cloud_location: str | None = None
+    google_application_credentials: str | None = None
     openrouter_api_key: SecretStr | None = None
     deepseek_api_key: SecretStr | None = None
 
@@ -100,6 +104,9 @@ class Settings(BaseSettings):
         "discord_channel_id",
         "telegram_chat_id",
         "github_mcp_toolsets",
+        "google_cloud_project",
+        "google_cloud_location",
+        "google_application_credentials",
         mode="before",
     )
     @classmethod
@@ -135,11 +142,24 @@ class Settings(BaseSettings):
             key = self.anthropic_api_key.get_secret_value().strip()
             if key:
                 os.environ.setdefault("ANTHROPIC_API_KEY", key)
+        if self.google_api_key is not None:
+            key = self.google_api_key.get_secret_value().strip()
+            if key:
+                os.environ.setdefault("GOOGLE_API_KEY", key)
         if self.gemini_api_key is not None:
             key = self.gemini_api_key.get_secret_value().strip()
             if key:
                 os.environ.setdefault("GEMINI_API_KEY", key)
                 os.environ.setdefault("GOOGLE_API_KEY", key)
+        if self.google_cloud_project and self.google_cloud_project.strip():
+            os.environ.setdefault("GOOGLE_CLOUD_PROJECT", self.google_cloud_project.strip())
+        if self.google_cloud_location and self.google_cloud_location.strip():
+            os.environ.setdefault("GOOGLE_CLOUD_LOCATION", self.google_cloud_location.strip())
+        if self.google_application_credentials and self.google_application_credentials.strip():
+            os.environ.setdefault(
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                self.google_application_credentials.strip(),
+            )
         if self.openrouter_api_key is not None:
             key = self.openrouter_api_key.get_secret_value().strip()
             if key:
