@@ -547,6 +547,8 @@ def build_default_container(settings: Settings) -> AppContainer:
         telemetry_tracker=telemetry,
         policy=policy,
         max_tool_requests=settings.llm_max_tool_requests,
+        request_timeout_seconds=settings.llm_request_timeout_seconds,
+        investigation_timeout_seconds=settings.llm_investigation_timeout_seconds,
     )
     approval_gate = ApprovalGateService(
         policy=policy,

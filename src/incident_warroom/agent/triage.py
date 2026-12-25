@@ -11,6 +11,7 @@ from typing import Any
 from pydantic_ai import Agent, RunUsage, Tool, UsageLimits
 from pydantic_ai.models import Model
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.toolsets import FunctionToolset
 
 from incident_warroom.agent.citations import CitationVerifier
@@ -252,6 +253,8 @@ class TriageOrchestrator:
         redaction_filter: RedactionFilter | None = None,
         policy: AccessPolicy | None = None,
         max_tool_requests: int = 30,
+        request_timeout_seconds: float = 45.0,
+        investigation_timeout_seconds: float = 120.0,
     ) -> None:
         resolved_model: Model | str
         if model is None or model == "test":
@@ -276,6 +279,8 @@ class TriageOrchestrator:
         self._redactor = redaction_filter or RedactionFilter()
         self._policy = policy or AccessPolicy(authorized_approvers=frozenset())
         self._max_tool_requests = max_tool_requests
+        self._request_timeout_seconds = request_timeout_seconds
+        self._investigation_timeout_seconds = investigation_timeout_seconds
 
     async def investigate_with_discovery(
         self,
@@ -347,11 +352,14 @@ class TriageOrchestrator:
             available_tools=discovered.readonly_tools,
         )
         run_usage = RunUsage()
+        model_settings = ModelSettings(request_timeout=self._request_timeout_seconds)
         try:
             run_result = await self._agent.run(
                 prompt,
                 toolsets=[toolset],
                 usage=run_usage,
+                model_settings=model_settings,
+                timeout=self._investigation_timeout_seconds,
                 usage_limits=UsageLimits(request_limit=self._max_tool_requests),
             )
         except Exception as exc:
@@ -403,8 +411,14 @@ class TriageOrchestrator:
         started = time.perf_counter()
         prompt = build_investigation_prompt(event, context)
         run_usage = RunUsage()
+        model_settings = ModelSettings(request_timeout=self._request_timeout_seconds)
         try:
-            run_result = await self._agent.run(prompt, usage=run_usage)
+            run_result = await self._agent.run(
+                prompt,
+                usage=run_usage,
+                model_settings=model_settings,
+                timeout=self._investigation_timeout_seconds,
+            )
         except Exception as exc:
             elapsed_ms = (time.perf_counter() - started) * 1000.0
             partial_telemetry = self._telemetry.from_run_usage(
