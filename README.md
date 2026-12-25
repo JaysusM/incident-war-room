@@ -433,6 +433,22 @@ Ready-to-copy script & hook examples:
 - **Husky pre-commit hook (JS/TS):** [docs/hooks/husky-pre-commit.sh](docs/hooks/husky-pre-commit.sh)
 - **`pre-commit` hook (Python/polyglot):** [docs/hooks/pre-commit-config.yaml](docs/hooks/pre-commit-config.yaml)
 
+## Self-Hosted Docker Deployment (GHCR)
+
+Every SemVer Git tag (`v*.*.*`, e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers [.github/workflows/release-docker.yml](.github/workflows/release-docker.yml), which verifies all four quality gates and publishes a multi-arch (`linux/amd64`, `linux/arm64`), non-root production image to **GitHub Container Registry**:
+
+```bash
+docker run -d \
+  --name incident-warroom \
+  --restart unless-stopped \
+  -p 8000:8000 \
+  --env-file .env \
+  -v "$(pwd)/data:/app/data" \
+  ghcr.io/jaysusm/incident-war-room:latest
+```
+
+To pin a specific release, replace `:latest` with `:v0.1.0` (or build locally with `docker build -t incident-war-room:local .`). The container runs as non-root user `warroom` (`UID 1000`), automatically runs Alembic migrations on startup against `/app/data/incident_warroom.db`, and exposes a built-in Docker `HEALTHCHECK` on `/health`.
+
 ## Production Deployment Checklist
 
 1. **Apply schema migrations** before starting workers: `uv run alembic upgrade head`.
