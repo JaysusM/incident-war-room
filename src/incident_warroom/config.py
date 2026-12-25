@@ -45,7 +45,11 @@ class Settings(BaseSettings):
 
     # LLM configuration (token pricing is computed automatically via genai-prices)
     llm_model: str = "test"
-    llm_max_tool_requests: int = Field(default=30, ge=1)
+    llm_fallback_models: str = ""
+    llm_max_tool_requests: int = Field(default=15, ge=1)
+    llm_max_input_tokens: int = Field(default=60_000, ge=1000)
+    llm_max_tool_output_chars: int = Field(default=6_000, ge=500)
+    llm_max_retries: int = Field(default=2, ge=0)
     llm_request_timeout_seconds: float = Field(default=45.0, gt=0.0)
     llm_investigation_timeout_seconds: float = Field(default=120.0, gt=0.0)
     openai_api_key: SecretStr | None = None
@@ -111,6 +115,11 @@ class Settings(BaseSettings):
         return frozenset(
             actor.strip() for actor in self.authorized_approvers.split(",") if actor.strip()
         )
+
+    @property
+    def fallback_model_list(self) -> list[str]:
+        """Parse comma-separated `LLM_FALLBACK_MODELS` into an ordered list."""
+        return [m.strip() for m in self.llm_fallback_models.split(",") if m.strip()]
 
     def apply_llm_api_keys(self) -> None:
         """Bridge `.env`-loaded LLM keys into process environment for `pydantic-ai` providers.

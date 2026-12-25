@@ -7,6 +7,7 @@ from typing import Any, cast
 import httpx
 import pytest
 from pydantic import SecretStr
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -20,7 +21,7 @@ from incident_warroom.agent.schemas import (
     DraftCitation,
     DraftProposedPullRequest,
 )
-from incident_warroom.agent.triage import TriageOrchestrator
+from incident_warroom.agent.triage import TriageOrchestrator, truncate_tool_output
 from incident_warroom.api.app import build_default_container, create_app
 from incident_warroom.config import RuntimeMode, Settings
 from incident_warroom.domain.models import (
@@ -490,3 +491,48 @@ async def test_failed_investigation_preserves_partial_tokens_and_cost_in_chat_an
     assert telem.estimated_cost_usd > 0.0
     assert "Tokens:" in fake_bot.edits[-1]["text"]
     assert "Est. cost: $" in fake_bot.edits[-1]["text"]
+
+
+async def test_tool_output_truncation_and_llm_fallback_on_503() -> None:
+    """Truncates oversized tool outputs while preserving fallback model recovery on HTTP 503."""
+    small = {"ok": True}
+    assert truncate_tool_output(small, 100) == small
+    huge = {"content": "X" * 10_000}
+    bounded = truncate_tool_output(huge, 500)
+    assert bounded["truncated"] is True
+    assert len(str(bounded["preview"])) < 700
+
+    def _failing_primary(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(status_code=503, model_name="primary-busy", body="high demand")
+
+    def _healthy_fallback(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        output_tool = info.output_tools[0].name
+        draft = AgentInvestigationDraft(
+            root_cause_summary="Recovered via fallback model.",
+            non_technical_summary="Issue analyzed via backup model.",
+            technical_report="Fallback succeeded cleanly.",
+            confidence=0.8,
+        )
+        return ModelResponse(parts=[ToolCallPart(output_tool, draft.model_dump())])
+
+    async def _no_sleep(_seconds: float) -> None:
+        return None
+
+    orchestrator = TriageOrchestrator(
+        model=FunctionModel(_failing_primary, model_name="primary-busy"),
+        fallback_models=[FunctionModel(_healthy_fallback, model_name="backup-fast")],
+        max_llm_retries=1,
+        sleep=_no_sleep,
+    )
+    github = OfflineFakeMcpServer(McpServerName.GITHUB, fixture_data={"files": ["src/app.py"]})
+    registry = McpRegistry({McpServerName.GITHUB: github})
+    event = IncidentEvent(
+        event_id="inc-fallback",
+        source=IncidentSource.CHAT,
+        title="Fallback test",
+        summary="Verify fallback model handles 503",
+        service="api",
+    )
+
+    result = await orchestrator.investigate_with_discovery(event, registry)
+    assert result.report.root_cause_summary == "Recovered via fallback model."
