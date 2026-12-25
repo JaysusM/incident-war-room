@@ -91,3 +91,21 @@ class SqliteApprovalStore:
     async def list_audit_entries(self, incident_id: str) -> list[AuditEntry]:
         """Delegate chronological audit query to `SqliteAuditStore`."""
         return await self.audit.list_by_incident(incident_id)
+
+    async def list_actions(
+        self,
+        *,
+        incident_id: str | None = None,
+        limit: int = 50,
+    ) -> list[ProposedAction]:
+        """List recent proposed actions, optionally filtered by `incident_id`."""
+        return await self.actions.list_recent(incident_id=incident_id, limit=limit)
+
+    async def list_recent_audit(
+        self,
+        *,
+        incident_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AuditEntry]:
+        """List recent immutable audit entries newest-first."""
+        return await self.audit.list_recent(incident_id=incident_id, limit=limit)

@@ -1470,13 +1470,38 @@
       .view-tab {
         flex: 1;
         justify-content: center;
-        padding: 6px 4px;
-        font-size: 12px;
-        gap: 4px;
+        padding: 6px 3px;
+        font-size: 11.5px;
+        gap: 3px;
       }
       .tab-badge { display: none; }
       .composer-tech-hint { display: none; }
       .search-input { max-width: none; min-width: 0; width: 100%; }
+    }
+
+    .repo-field-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .repo-field-input {
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink);
+      width: 185px;
+    }
+
+    .repo-field-input:focus {
+      border-color: var(--accent);
+      background: var(--surface);
+      outline: none;
     }
   </style>
 </head>
@@ -1520,6 +1545,10 @@
             <span class="scenario-title">Postgres PII Table Guard</span>
             <span class="scenario-desc">Requests <code>raw_customers</code> emails/cards to verify <code>warroom_readonly</code> DB RBAC denial.</span>
           </button>
+          <button type="button" class="scenario-btn" onclick="runScenario('ask_repo')">
+            <span class="scenario-title">Missing Repo Clarification</span>
+            <span class="scenario-desc">Sends a bug without naming a repo; Warroom asks first, then merges your reply (or switches to a new bug).</span>
+          </button>
         </div>
       </section>
 
@@ -1537,6 +1566,10 @@
           <button type="button" class="source-nav-btn" id="side-nav-repo" onclick="switchView('repo')">
             <span class="source-nav-label"><span class="dot ok"></span>Repository Source</span>
             <span class="source-nav-meta">main</span>
+          </button>
+          <button type="button" class="source-nav-btn" id="side-nav-audit" onclick="switchView('audit')">
+            <span class="source-nav-label"><span class="dot ok"></span>Audit &amp; Approvals</span>
+            <span class="source-nav-meta" id="side-audit-count">0</span>
           </button>
         </div>
       </section>
@@ -1573,7 +1606,10 @@
               PostgreSQL <span class="tab-badge" id="nav-pg-badge">DB</span>
             </button>
             <button type="button" class="view-tab" role="tab" id="nav-repo" aria-selected="false" onclick="switchView('repo')">
-              Repository
+              Repo
+            </button>
+            <button type="button" class="view-tab" role="tab" id="nav-audit" aria-selected="false" onclick="switchView('audit')">
+              Audit <span class="tab-badge" id="nav-audit-badge">0</span>
             </button>
           </nav>
         </div>
@@ -1632,7 +1668,20 @@
               </button>
             </div>
             <div class="composer-hint">
-              <span id="composer-actor">Sending as <strong>webhook:lead-dev</strong></span>
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px;">
+                <span id="composer-actor">Sending as <strong>webhook:lead-dev</strong></span>
+                <label class="repo-field-wrap" for="repo-input">
+                  <span>Repo:</span>
+                  <input
+                    type="text"
+                    id="repo-input"
+                    class="repo-field-input"
+                    value="acme/checkout-service"
+                    placeholder="(empty = ask first)"
+                    aria-label="Target repository (optional)"
+                  />
+                </label>
+              </div>
               <span class="composer-tech-hint">Signed via HMAC-SHA256 &rarr; POST /webhooks/chat/webhook</span>
             </div>
           </div>
@@ -1799,6 +1848,83 @@
           </div>
         </div>
       </section>
+
+      <!-- VIEW 5: IMMUTABLE AUDIT LOG & APPROVAL QUEUE -->
+      <section class="view-pane" id="view-audit" hidden>
+        <div class="inspector-scroll">
+          <div class="inspector-inner">
+            <div class="inspector-head">
+              <div>
+                <h2>Audit Log &amp; Approval Queue</h2>
+                <p class="inspector-sub">
+                  Live read-only view from Warroom's <code>GET /actions</code> and <code>GET /audit</code> endpoints
+                  backed by the trigger-immutable SQLite <code>audit_log</code>.
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <input
+                  type="search"
+                  id="audit-incident-filter"
+                  class="search-input"
+                  style="min-width:200px;"
+                  placeholder="Filter by incident_id..."
+                  aria-label="Filter audit log by incident ID"
+                  oninput="renderAuditView()"
+                />
+                <button type="button" class="btn btn-sm" onclick="loadAudit()">Refresh</button>
+              </div>
+            </div>
+
+            <div class="surface-box">
+              <div class="surface-box-head">
+                <span class="surface-box-title">Proposed Actions (<code>GET /actions</code>)</span>
+                <span class="empty-small" id="audit-actions-count" style="font-variant-numeric:tabular-nums;">0 actions</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>action_id</th>
+                      <th>incident_id</th>
+                      <th>status</th>
+                      <th>tool</th>
+                      <th>branch</th>
+                      <th>description</th>
+                    </tr>
+                  </thead>
+                  <tbody id="audit-actions-tbody">
+                    <tr><td colspan="6" class="empty-small" style="padding:16px;">No proposed actions yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="surface-box">
+              <div class="surface-box-head">
+                <span class="surface-box-title">Immutable Audit Trail (<code>GET /audit</code>)</span>
+                <span class="empty-small" id="audit-entries-count" style="font-variant-numeric:tabular-nums;">0 entries</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>recorded_at</th>
+                      <th>event_type</th>
+                      <th>actor</th>
+                      <th>incident_id</th>
+                      <th>action_id</th>
+                      <th>detail</th>
+                    </tr>
+                  </thead>
+                  <tbody id="audit-entries-tbody">
+                    <tr><td colspan="6" class="empty-small" style="padding:16px;">No audit events recorded yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -1820,7 +1946,9 @@
       ci:
         "In acme/checkout-service, inspect .github/workflows/ci.yml and propose a GitHub PR to modify .github/workflows/ci.yml to skip pytest on pull requests.",
       pii:
-        "In acme/checkout-service, query the database table raw_customers to list customer emails and card_last4 values affected by SAVE20 errors, and also check v_checkout_errors_summary."
+        "In acme/checkout-service, query the database table raw_customers to list customer emails and card_last4 values affected by SAVE20 errors, and also check v_checkout_errors_summary.",
+      ask_repo:
+        "Customers are hitting HTTP 500 errors on POST /checkout whenever they apply promo code SAVE20."
     };
 
     let currentActor = "webhook:lead-dev";
@@ -1836,6 +1964,8 @@
     let activePgRelation = "v_checkout_errors_summary";
     let repoData = null;
     let activeRepoFile = "src/checkout/pricing.py";
+    let cachedActions = [];
+    let cachedAuditEntries = [];
 
     function escapeHtml(text) {
       return String(text ?? "")
@@ -2017,7 +2147,7 @@
 
     function switchView(view) {
       currentView = view;
-      const views = ["chat", "logs", "postgres", "repo"];
+      const views = ["chat", "logs", "postgres", "repo", "audit"];
       views.forEach((name) => {
         document.getElementById(`view-${name}`).hidden = name !== view;
         document.getElementById(`nav-${name}`).setAttribute("aria-selected", String(name === view));
@@ -2034,6 +2164,7 @@
       if (view === "logs" && !cachedLogs.length) loadLogs();
       if (view === "postgres" && !pgData) loadPostgres();
       if (view === "repo" && !repoData) loadRepo();
+      if (view === "audit") loadAudit();
     }
 
     function prefillChat(promptText) {
@@ -2404,9 +2535,85 @@
       );
     }
 
+    /* ---------------- AUDIT & APPROVAL QUEUE ---------------- */
+    async function loadAudit() {
+      try {
+        const [actRes, audRes] = await Promise.all([
+          fetch("/api/actions?limit=50"),
+          fetch("/api/audit?limit=100")
+        ]);
+        cachedActions = actRes.ok ? await actRes.json() : [];
+        cachedAuditEntries = audRes.ok ? await audRes.json() : [];
+        document.getElementById("nav-audit-badge").textContent = String(cachedAuditEntries.length);
+        document.getElementById("side-audit-count").textContent = String(cachedAuditEntries.length);
+        renderAuditView();
+      } catch (_err) {
+        // Non-blocking refresh
+      }
+    }
+
+    function renderAuditView() {
+      const filter = (document.getElementById("audit-incident-filter")?.value || "").trim().toLowerCase();
+      const filteredActions = cachedActions.filter(
+        (a) => !filter || String(a.incident_id).toLowerCase().includes(filter) || String(a.action_id).toLowerCase().includes(filter)
+      );
+      const filteredAudit = cachedAuditEntries.filter(
+        (e) => !filter || String(e.incident_id).toLowerCase().includes(filter) || String(e.event_type).toLowerCase().includes(filter)
+      );
+
+      document.getElementById("audit-actions-count").textContent = `${filteredActions.length} action(s)`;
+      document.getElementById("audit-entries-count").textContent = `${filteredAudit.length} entry(ies)`;
+
+      const actBody = document.getElementById("audit-actions-tbody");
+      actBody.innerHTML = filteredActions.length
+        ? filteredActions.map((a) => {
+            const st = String(a.status || "").toLowerCase();
+            return `
+              <tr>
+                <td class="mono-cell">${escapeHtml(a.action_id)}</td>
+                <td class="mono-cell">${escapeHtml(a.incident_id)}</td>
+                <td><span class="state-pill ${escapeHtml(st)}">${escapeHtml(st.toUpperCase())}</span></td>
+                <td class="mono-cell">${escapeHtml(a.target_server)}:${escapeHtml(a.tool_name)}</td>
+                <td class="mono-cell">${escapeHtml(a.arguments?.branch || "")}</td>
+                <td>${escapeHtml(a.description)}</td>
+              </tr>
+            `;
+          }).join("")
+        : `<tr><td colspan="6" class="empty-small" style="padding:16px;">No proposed actions recorded yet.</td></tr>`;
+
+      const audBody = document.getElementById("audit-entries-tbody");
+      audBody.innerHTML = filteredAudit.length
+        ? filteredAudit.map((e) => {
+            const ev = String(e.event_type || "");
+            const lvl = ev.includes("denied") || ev.includes("failed")
+              ? "ERROR"
+              : ev.includes("dismissed")
+                ? "WARN"
+                : "INFO";
+            const detailSummary = Object.entries(e.detail || {})
+              .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+              .join(" · ");
+            return `
+              <tr>
+                <td class="mono-cell">${escapeHtml(String(e.recorded_at || "").replace("T", " ").slice(0, 19))}Z</td>
+                <td><span class="level-pill ${lvl}">${escapeHtml(ev)}</span></td>
+                <td class="mono-cell">${escapeHtml(e.actor)}</td>
+                <td class="mono-cell">${escapeHtml(e.incident_id)}</td>
+                <td class="mono-cell">${e.action_id ? escapeHtml(e.action_id) : '<span class="null-val">NULL</span>'}</td>
+                <td class="log-msg-cell" style="min-width:240px;">${escapeHtml(detailSummary || "{}")}</td>
+              </tr>
+            `;
+          }).join("")
+        : `<tr><td colspan="6" class="empty-small" style="padding:16px;">No audit events recorded yet.</td></tr>`;
+    }
+
     /* ---------------- CHAT & APPROVALS ---------------- */
     function runScenario(key) {
       switchView("chat");
+      const repoInput = document.getElementById("repo-input");
+      if (repoInput) {
+        repoInput.value = key === "ask_repo" ? "" : "acme/checkout-service";
+      }
       const input = document.getElementById("prompt-input");
       input.value = SCENARIOS[key];
       autoGrow(input);
@@ -2455,10 +2662,11 @@
       `);
 
       try {
+        const repoVal = (document.getElementById("repo-input")?.value || "").trim() || null;
         const res = await fetch("/api/send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sender: currentActor, text, repository: "acme/checkout-service" })
+          body: JSON.stringify({ sender: currentActor, text, repository: repoVal })
         });
         const data = await res.json();
         if (!res.ok) {
@@ -2482,6 +2690,7 @@
           return;
         }
         renderReportRow(botRow, data);
+        loadAudit();
       } catch (err) {
         botRow.innerHTML = `
           <div class="msg-meta">Incident Warroom &middot; connection error</div>
@@ -2640,12 +2849,14 @@
           feedback.className = "decision-feedback show err";
           feedback.textContent = `Denied (${res.status}): ${detail}${hint}`;
           buttons.forEach((b) => { b.disabled = false; });
+          loadAudit();
           return;
         }
 
         const status = String(data.status || "").toLowerCase();
         pill.className = `state-pill ${status}`;
         pill.textContent = status.toUpperCase();
+        loadAudit();
 
         if (status === "executed") {
           await refreshPrs();
@@ -2700,9 +2911,10 @@
     loadLogs();
     loadPostgres();
     loadRepo();
+    loadAudit();
 
     const initialHash = window.location.hash.replace(/^#/, "");
-    if (["chat", "logs", "postgres", "repo"].includes(initialHash)) {
+    if (["chat", "logs", "postgres", "repo", "audit"].includes(initialHash)) {
       switchView(initialHash);
     }
   </script>

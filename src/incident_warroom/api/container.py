@@ -2,6 +2,8 @@
 
 import logging
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -165,6 +167,53 @@ def extract_repository_from_text(text: str) -> str | None:
     return None
 
 
+_REPO_REPLY_FILLER: Final[frozenset[str]] = frozenset(
+    {
+        "in",
+        "on",
+        "for",
+        "the",
+        "a",
+        "an",
+        "repo",
+        "repository",
+        "project",
+        "use",
+        "try",
+        "check",
+        "please",
+        "pls",
+        "it",
+        "its",
+        "this",
+        "is",
+        "my",
+        "our",
+        "target",
+        "yes",
+        "yeah",
+        "sure",
+        "ok",
+        "okay",
+    }
+)
+
+
+def _is_repository_reply(text: str, repo: str) -> bool:
+    """Return True when `text` is a short answer supplying `repo` rather than a new question."""
+    stripped = text.strip()
+    if _BARE_REPO_RE.match(stripped) is not None or _REPO_URL_RE.fullmatch(stripped) is not None:
+        return True
+    without_repo = _REPO_URL_RE.sub(" ", stripped)
+    without_repo = re.sub(re.escape(repo), " ", without_repo, flags=re.IGNORECASE)
+    remaining_words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z0-9]+", without_repo)
+        if w.lower() not in _REPO_REPLY_FILLER
+    ]
+    return len(remaining_words) <= 3
+
+
 def _inbound_message_to_event(message: InboundMessage) -> IncidentEvent:
     first_line = message.text.splitlines()[0].strip() if message.text.splitlines() else message.text
     title = (first_line or "Reported incident")[:160]
@@ -193,9 +242,11 @@ class AppContainer:
     orchestrator: TriageOrchestrator
     approval_gate: ApprovalGateService
     adapter: ChatAdapter | None = None
+    pending_repo_ttl_seconds: float = 900.0
+    clock: Callable[[], float] = time.monotonic
     _initialized: bool = field(default=False, init=False, repr=False)
-    _pending_messages: dict[tuple[str, str, str], InboundMessage] = field(
-        default_factory=dict[tuple[str, str, str], InboundMessage],
+    _pending_messages: dict[tuple[str, str, str], tuple[float, InboundMessage]] = field(
+        default_factory=dict[tuple[str, str, str], tuple[float, InboundMessage]],
         init=False,
         repr=False,
     )
@@ -267,15 +318,19 @@ class AppContainer:
     ) -> tuple[InboundMessage | None, str | None]:
         """Require a repository before investigating; remember the prompt until replied.
 
-        Returns `(resolved_message, None)` when a repository is known (merging any prior
-        saved prompt for the same `(platform, channel_id, sender)`), or `(None, prompt)`
-        when the bot should ask the user which repository to investigate first.
+        - If no repository is named, saves the message (replacing any older pending prompt)
+          and asks the user which repository to investigate.
+        - If the user replies with a short repository answer within `pending_repo_ttl_seconds`,
+          combines their saved message with that repository.
+        - If the user instead sends a brand-new substantive question that names a repository
+          (or the saved prompt expired), discards the old prompt and investigates the new message.
         """
         key = (message.platform, message.channel_id, message.sender)
+        now = self.clock()
         repo = (message.repository or "").strip() or extract_repository_from_text(message.text)
 
         if not repo:
-            self._pending_messages[key] = message
+            self._pending_messages[key] = (now, message)
             logger.info(
                 "[%s-%s] Missing repository name; saved message and waiting for user reply",
                 message.platform,
@@ -283,22 +338,25 @@ class AppContainer:
             )
             return None, ASK_REPOSITORY_PROMPT
 
-        previous = self._pending_messages.pop(key, None)
-        if previous is not None:
-            reply_text = message.text.strip()
-            bare_reply = _BARE_REPO_RE.match(reply_text) is not None or (
-                _REPO_URL_RE.fullmatch(reply_text) is not None
-            )
-            combined_text = previous.text if bare_reply else f"{previous.text}\n\n{reply_text}"
-            resolved = previous.model_copy(
-                update={
-                    "message_id": message.message_id,
-                    "text": combined_text,
-                    "repository": repo,
-                    "received_at": message.received_at,
-                }
-            )
-            return resolved, None
+        saved = self._pending_messages.pop(key, None)
+        if saved is not None:
+            saved_at, previous = saved
+            is_fresh = (now - saved_at) <= self.pending_repo_ttl_seconds
+            if is_fresh and _is_repository_reply(message.text, repo):
+                reply_text = message.text.strip()
+                bare_reply = _BARE_REPO_RE.match(reply_text) is not None or (
+                    _REPO_URL_RE.fullmatch(reply_text) is not None
+                )
+                combined_text = previous.text if bare_reply else f"{previous.text}\n\n{reply_text}"
+                resolved = previous.model_copy(
+                    update={
+                        "message_id": message.message_id,
+                        "text": combined_text,
+                        "repository": repo,
+                        "received_at": message.received_at,
+                    }
+                )
+                return resolved, None
 
         if message.repository != repo:
             return message.model_copy(update={"repository": repo}), None

@@ -4,7 +4,7 @@ import json
 import uuid
 from typing import Any, cast
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr
 
@@ -33,7 +33,12 @@ from incident_warroom.domain.errors import (
     ProtectedPathError,
     UnauthorizedApproverError,
 )
-from incident_warroom.domain.models import ApprovalCallback, IncidentEvent, ProposedAction
+from incident_warroom.domain.models import (
+    ApprovalCallback,
+    AuditEntry,
+    IncidentEvent,
+    ProposedAction,
+)
 from incident_warroom.mcp.errors import McpToolDiscoveryError
 
 
@@ -212,5 +217,57 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         except InvalidStateTransitionError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.get(
+        "/actions",
+        response_model=list[ProposedAction],
+        tags=["approvals"],
+    )
+    async def list_actions(
+        incident_id: str | None = None,
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> list[ProposedAction]:
+        """List recent Human-in-the-Loop proposed actions."""
+        await container.ensure_initialized()
+        return await container.store.list_actions(incident_id=incident_id, limit=limit)
+
+    @router.get(
+        "/actions/{action_id}",
+        response_model=ProposedAction,
+        tags=["approvals"],
+    )
+    async def get_action(action_id: str) -> ProposedAction:
+        """Fetch a single proposed action by ID."""
+        await container.ensure_initialized()
+        action = await container.store.get_action(action_id)
+        if action is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Action '{action_id}' not found.",
+            )
+        return action
+
+    @router.get(
+        "/incidents/{incident_id}/audit",
+        response_model=list[AuditEntry],
+        tags=["audit"],
+    )
+    async def list_incident_audit(incident_id: str) -> list[AuditEntry]:
+        """Return the chronological immutable audit log for a specific incident."""
+        await container.ensure_initialized()
+        return await container.store.list_audit_entries(incident_id)
+
+    @router.get(
+        "/audit",
+        response_model=list[AuditEntry],
+        tags=["audit"],
+    )
+    async def list_recent_audit(
+        incident_id: str | None = None,
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> list[AuditEntry]:
+        """Return recent entries from the immutable SQLite audit log."""
+        await container.ensure_initialized()
+        return await container.store.list_recent_audit(incident_id=incident_id, limit=limit)
 
     return router

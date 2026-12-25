@@ -117,6 +117,17 @@ async def test_demo_chat_ui_end_to_end_webhook_and_rbac_flow(tmp_path: Path) -> 
         assert approved.status_code == 200
         assert approved.json()["status"] == "executed"
 
+        # Demo UI proxies read-only /api/actions and /api/audit from Warroom
+        actions_resp = await client.get("/api/actions")
+        assert actions_resp.status_code == 200
+        assert any(a["action_id"] == action_id for a in actions_resp.json())
+
+        audit_resp = await client.get("/api/audit")
+        assert audit_resp.status_code == 200
+        audit_events = [e["event_type"] for e in audit_resp.json()]
+        assert "approval_denied" in audit_events
+        assert "action_executed" in audit_events
+
 
 async def test_demo_chat_ui_direct_non_mcp_inspectors_and_sql_guard() -> None:
     """Direct UI inspectors expose raw logs, repo source, and Postgres RBAC without MCP."""

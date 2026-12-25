@@ -76,7 +76,7 @@ class SendMessageBody(BaseModel):
 
     sender: str = "webhook:lead-dev"
     text: str
-    repository: str | None = "acme/checkout-service"
+    repository: str | None = None
 
 
 class DecisionBody(BaseModel):
@@ -230,6 +230,34 @@ def create_chat_ui_app(
                 return dict(resp.json())
         except Exception:
             return {"pull_requests": []}
+
+    @app.get("/api/actions")
+    async def proxy_actions(incident_id: str | None = None, limit: int = 50) -> list[Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if incident_id:
+            params["incident_id"] = incident_id
+        try:
+            async with _client() as client:
+                resp = await client.get("/actions", params=params, timeout=10.0)
+                resp.raise_for_status()
+                data = resp.json()
+                return list(data) if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    @app.get("/api/audit")
+    async def proxy_audit(incident_id: str | None = None, limit: int = 100) -> list[Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if incident_id:
+            params["incident_id"] = incident_id
+        try:
+            async with _client() as client:
+                resp = await client.get("/audit", params=params, timeout=10.0)
+                resp.raise_for_status()
+                data = resp.json()
+                return list(data) if isinstance(data, list) else []
+        except Exception:
+            return []
 
     @app.get("/api/inspect/logs")
     async def inspect_logs() -> dict[str, Any]:

@@ -117,6 +117,30 @@ async def test_chat_webhook_end_to_end_hmac_idempotency_and_approval_flow(tmp_pa
         )
         assert missing.status_code == 404
 
+        # Read-only ops & audit endpoints expose persisted actions and immutable audit log.
+        actions_list = await client.get("/actions")
+        assert actions_list.status_code == 200
+        assert any(a["action_id"] == action_id for a in actions_list.json())
+
+        action_detail = await client.get(f"/actions/{action_id}")
+        assert action_detail.status_code == 200
+        assert action_detail.json()["status"] == "executed"
+        assert (await client.get("/actions/act-missing")).status_code == 404
+
+        inc_audit = await client.get("/incidents/chat-webhook-msg-101/audit")
+        assert inc_audit.status_code == 200
+        event_types = [e["event_type"] for e in inc_audit.json()]
+        assert event_types == [
+            "action_enqueued",
+            "approval_denied",
+            "action_approved",
+            "action_executed",
+        ]
+
+        recent_audit = await client.get("/audit", params={"limit": 10})
+        assert recent_audit.status_code == 200
+        assert len(recent_audit.json()) >= 4
+
 
 async def test_manual_github_and_sentry_webhook_endpoints(tmp_path: Path) -> None:
     """Manual `/investigations`, `/webhooks/github`, and `/webhooks/sentry` work offline."""

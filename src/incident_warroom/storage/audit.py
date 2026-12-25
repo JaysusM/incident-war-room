@@ -60,6 +60,22 @@ class SqliteAuditStore:
             rows = await (await self._db.execute(conn, stmt)).fetchall()
             return [self._row_to_entry(row) for row in rows]
 
+    async def list_recent(
+        self,
+        *,
+        incident_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AuditEntry]:
+        """Query recent immutable audit entries newest-first, optionally filtered by incident."""
+        bounded = max(1, min(limit, 500))
+        stmt = select(audit_log)
+        if incident_id is not None and incident_id.strip():
+            stmt = stmt.where(audit_log.c.incident_id == incident_id.strip())
+        stmt = stmt.order_by(audit_log.c.seq.desc()).limit(bounded)
+        async with self._db.connection() as conn:
+            rows = await (await self._db.execute(conn, stmt)).fetchall()
+            return [self._row_to_entry(row) for row in rows]
+
     @staticmethod
     def _row_to_entry(row: aiosqlite.Row) -> AuditEntry:
         raw_action_id = row["action_id"]

@@ -827,3 +827,92 @@ async def test_chat_asks_for_repository_first_then_combines_previous_message(
         assert body["report"]["proposed_actions"][0]["arguments"]["repository"] == (
             "acme/checkout-service"
         )
+
+
+async def test_chat_switches_to_new_unrelated_question_or_expires_stale_prompt(
+    tmp_path: Path,
+) -> None:
+    """New unrelated question with a repo discards prior prompt; TTL expires stale prompts."""
+    now = [100.0]
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "switch_repo.db",
+        authorized_approvers="memory:lead",
+    )
+    container = build_default_container(settings)
+    container.clock = lambda: now[0]
+    container.pending_repo_ttl_seconds = 900.0
+
+    # 1. User sends a bug without a repo -> saved
+    resolved, prompt = container.resolve_message_repository(
+        InboundMessage(
+            message_id="m-old",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="Checkout fails with 500 on SAVE20.",
+        )
+    )
+    assert resolved is None and prompt is not None
+
+    # 2. User changes topic completely and names a different repo -> investigates ONLY the new one
+    resolved2, prompt2 = container.resolve_message_repository(
+        InboundMessage(
+            message_id="m-new",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="Actually never mind, in org/billing-api invoices return 502 during PDF export.",
+        )
+    )
+    assert prompt2 is None and resolved2 is not None
+    assert resolved2.repository == "org/billing-api"
+    assert "SAVE20" not in resolved2.text
+    assert "PDF export" in resolved2.text
+
+    # 3. Short natural reply ("in acme/checkout-service") still merges with saved prompt
+    container.resolve_message_repository(
+        InboundMessage(
+            message_id="m-3",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="Login fails with 401 after refresh.",
+        )
+    )
+    merged, merged_prompt = container.resolve_message_repository(
+        InboundMessage(
+            message_id="m-4",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="in acme/auth-gateway please",
+        )
+    )
+    assert merged_prompt is None and merged is not None
+    assert merged.repository == "acme/auth-gateway"
+    assert "Login fails with 401" in merged.text
+
+    # 4. Stale pending prompt past TTL is discarded instead of merged
+    container.resolve_message_repository(
+        InboundMessage(
+            message_id="m-stale",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="Old stale message from earlier.",
+        )
+    )
+    now[0] += 1_000.0
+    after_ttl, ttl_prompt = container.resolve_message_repository(
+        InboundMessage(
+            message_id="m-after",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="acme/new-service",
+        )
+    )
+    assert ttl_prompt is None and after_ttl is not None
+    assert after_ttl.repository == "acme/new-service"
+    assert "Old stale message" not in after_ttl.text
