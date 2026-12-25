@@ -33,7 +33,7 @@ from incident_warroom.api.webhooks import (
     normalize_sentry_webhook,
     verify_hmac_sha256,
 )
-from incident_warroom.config import RuntimeMode, Settings, get_settings
+from incident_warroom.config import ChatAdapterKind, RuntimeMode, Settings, get_settings
 from incident_warroom.domain.approval_service import ApprovalGateService
 from incident_warroom.domain.errors import (
     ActionNotFoundError,
@@ -103,7 +103,7 @@ def _inbound_message_to_event(message: InboundMessage) -> IncidentEvent:
 
 @dataclass
 class AppContainer:
-    """Application dependency container shared across FastAPI routes and ChatOps adapters."""
+    """Application dependency container shared across FastAPI routes and ChatOps adapter."""
 
     settings: Settings
     store: SqliteApprovalStore
@@ -112,55 +112,42 @@ class AppContainer:
     orchestrator: TriageOrchestrator
     approval_gate: ApprovalGateService
     adapter: ChatAdapter | None = None
-    adapters: list[ChatAdapter] = field(default_factory=list[ChatAdapter])
     _initialized: bool = field(default=False, init=False, repr=False)
-    _action_messages: dict[str, list[tuple[ChatAdapter, str]]] = field(
-        default_factory=dict[str, list[tuple[ChatAdapter, str]]],
+    _action_messages: dict[str, tuple[ChatAdapter, str]] = field(
+        default_factory=dict[str, tuple[ChatAdapter, str]],
         init=False,
         repr=False,
     )
 
-    @property
-    def all_adapters(self) -> list[ChatAdapter]:
-        """Return deduplicated configured adapters preserving insertion order."""
-        combined: list[ChatAdapter] = []
-        if self.adapter is not None:
-            combined.append(self.adapter)
-        for item in self.adapters:
-            if item not in combined:
-                combined.append(item)
-        return combined
-
     def bind_adapter_handlers(self) -> None:
-        """Bind inbound message and approval handlers onto configured live adapters."""
-        for adapter in self.all_adapters:
-            if isinstance(adapter, (TelegramAdapter, DiscordAdapter, WebhookAdapter)):
+        """Bind inbound message and approval handlers onto the configured live adapter."""
+        adapter = self.adapter
+        if not isinstance(adapter, (TelegramAdapter, DiscordAdapter, WebhookAdapter)):
+            return
 
-                async def _on_message(
-                    msg: InboundMessage,
-                    *,
-                    bound_adapter: ChatAdapter = adapter,
-                ) -> InvestigationReport:
-                    return await self.handle_inbound_message(msg, source_adapter=bound_adapter)
+        async def _on_message(
+            msg: InboundMessage,
+            *,
+            bound_adapter: ChatAdapter = adapter,
+        ) -> InvestigationReport:
+            return await self.handle_inbound_message(msg, source_adapter=bound_adapter)
 
-                skip_self = (
-                    adapter if isinstance(adapter, (TelegramAdapter, DiscordAdapter)) else None
-                )
+        skip_self = adapter if isinstance(adapter, (TelegramAdapter, DiscordAdapter)) else None
 
-                async def _on_approval(
-                    callback: ApprovalCallback,
-                    *,
-                    skip_adapter: ChatAdapter | None = skip_self,
-                ) -> ProposedAction:
-                    return await self.handle_approval_callback(
-                        callback,
-                        skip_adapter=skip_adapter,
-                    )
+        async def _on_approval(
+            callback: ApprovalCallback,
+            *,
+            skip_adapter: ChatAdapter | None = skip_self,
+        ) -> ProposedAction:
+            return await self.handle_approval_callback(
+                callback,
+                skip_adapter=skip_adapter,
+            )
 
-                adapter.set_handlers(
-                    on_message=_on_message,
-                    on_approval=_on_approval,
-                )
+        adapter.set_handlers(
+            on_message=_on_message,
+            on_approval=_on_approval,
+        )
 
     async def ensure_initialized(self) -> None:
         """Idempotently initialize SQLite storage via Alembic migrations."""
@@ -169,23 +156,23 @@ class AppContainer:
             self._initialized = True
 
     async def startup(self) -> None:
-        """Initialize persistence and start all configured ChatOps adapters."""
+        """Initialize persistence and start the configured ChatOps adapter."""
         await self.ensure_initialized()
         self.bind_adapter_handlers()
-        for adapter in self.all_adapters:
-            await adapter.start()
-        adapter_names = [a.platform for a in self.all_adapters] or ["none"]
+        if self.adapter is not None:
+            await self.adapter.start()
+        adapter_name = self.adapter.platform if self.adapter is not None else "none"
         logger.info(
-            "Incident Warroom ready (mode=%s, model=%s, adapters=%s)",
+            "Incident Warroom ready (mode=%s, model=%s, adapter=%s)",
             self.settings.warroom_mode.value,
             self.settings.llm_model,
-            ", ".join(adapter_names),
+            adapter_name,
         )
 
     async def shutdown(self) -> None:
-        """Gracefully stop all configured ChatOps adapters."""
-        for adapter in self.all_adapters:
-            await adapter.stop()
+        """Gracefully stop the configured ChatOps adapter."""
+        if self.adapter is not None:
+            await self.adapter.stop()
         logger.info("Incident Warroom stopped.")
 
     async def handle_inbound_message(
@@ -205,7 +192,7 @@ class AppContainer:
         *,
         skip_adapter: ChatAdapter | None = None,
     ) -> ProposedAction:
-        """Route an approval decision through `ApprovalGateService` and update tracked messages."""
+        """Route an approval decision through `ApprovalGateService` and update tracked message."""
         await self.ensure_initialized()
         logger.info(
             "Approval decision received: action=%s actor=%s decision=%s platform=%s",
@@ -220,8 +207,9 @@ class AppContainer:
             resolved.action_id,
             resolved.status.value,
         )
-        tracked = self._action_messages.get(resolved.action_id, [])
-        for adapter, message_id in tracked:
+        tracked = self._action_messages.get(resolved.action_id)
+        if tracked is not None:
+            adapter, message_id = tracked
             if adapter is not skip_adapter:
                 await adapter.update_action_status(message_id, resolved)
         return resolved
@@ -241,29 +229,29 @@ class AppContainer:
             event.title,
         )
 
-        recipients = [target_adapter] if target_adapter is not None else self.all_adapters
-        progress_messages: dict[ChatAdapter, str] = {}
-        for adapter in recipients:
-            if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
-                try:
-                    progress_messages[adapter] = await adapter.start_progress_message(event.title)
-                except Exception:
-                    logger.debug(
-                        "[%s] Could not send initial progress message on %s",
-                        event.event_id,
-                        adapter.platform,
-                    )
+        active_adapter = target_adapter if target_adapter is not None else self.adapter
+        progress_message_id: str | None = None
+        if isinstance(active_adapter, (TelegramAdapter, DiscordAdapter)):
+            try:
+                progress_message_id = await active_adapter.start_progress_message(event.title)
+            except Exception:
+                logger.debug(
+                    "[%s] Could not send initial progress message on %s",
+                    event.event_id,
+                    active_adapter.platform,
+                )
 
         async def _report_progress(percent: int, stage: str) -> None:
             logger.info("[%s] %d%% - %s", event.event_id, percent, stage)
-            for adapter, msg_id in progress_messages.items():
-                if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
-                    await adapter.update_progress_message(
-                        msg_id,
-                        percent,
-                        stage,
-                        title=event.title,
-                    )
+            if progress_message_id is not None and isinstance(
+                active_adapter, (TelegramAdapter, DiscordAdapter)
+            ):
+                await active_adapter.update_progress_message(
+                    progress_message_id,
+                    percent,
+                    stage,
+                    title=event.title,
+                )
 
         try:
             if self.settings.warroom_mode is RuntimeMode.LIVE:
@@ -296,10 +284,10 @@ class AppContainer:
             else:
                 logger.error("[%s] Investigation failed: %s", event.event_id, exc)
                 error_text = str(exc)
-            for adapter, msg_id in progress_messages.items():
-                if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
-                    await adapter.fail_progress_message(msg_id, error_text)
-            if progress_messages:
+            if progress_message_id is not None and isinstance(
+                active_adapter, (TelegramAdapter, DiscordAdapter)
+            ):
+                await active_adapter.fail_progress_message(progress_message_id, error_text)
                 exc.add_note("progress_notified")
             raise
 
@@ -318,23 +306,22 @@ class AppContainer:
             len(pending_ids),
         )
 
-        for adapter in recipients:
-            replace_id = progress_messages.get(adapter)
-            if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
-                message_id = await adapter.post_report(
+        if active_adapter is not None:
+            if isinstance(active_adapter, (TelegramAdapter, DiscordAdapter)):
+                message_id = await active_adapter.post_report(
                     result.report,
                     server_health=server_health,
                     telemetry=result.telemetry,
-                    replace_message_id=replace_id,
+                    replace_message_id=progress_message_id,
                 )
             else:
-                message_id = await adapter.post_report(
+                message_id = await active_adapter.post_report(
                     result.report,
                     server_health=server_health,
                     telemetry=result.telemetry,
                 )
             for action_id in pending_ids:
-                self._action_messages.setdefault(action_id, []).append((adapter, message_id))
+                self._action_messages[action_id] = (active_adapter, message_id)
 
         return InvestigationResponse(
             incident_id=event.event_id,
@@ -489,37 +476,68 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
     return providers
 
 
-def _build_adapters(settings: Settings) -> list[ChatAdapter]:
+def _build_adapter(settings: Settings) -> ChatAdapter | None:
+    """Build the single active ChatOps adapter for live mode.
+
+    Only one ChatOps channel may be active per deployment so demo or webhook runs
+    never cross-post to unrelated bots. Set `CHAT_ADAPTER` to explicitly select
+    `telegram`, `discord`, `webhook`, or `none`.
+    """
     if settings.warroom_mode is RuntimeMode.OFFLINE:
-        return []
+        return None
 
-    adapters: list[ChatAdapter] = []
     telegram_token = _secret_value(settings.telegram_bot_token)
-    if telegram_token and settings.telegram_chat_id is not None:
-        adapters.append(
-            TelegramAdapter(
-                bot_token=telegram_token,
-                chat_id=settings.telegram_chat_id,
-            )
-        )
-
     discord_token = _secret_value(settings.discord_bot_token)
+    webhook_url = (
+        settings.webhook_adapter_outbound_url.strip()
+        if settings.webhook_adapter_outbound_url and settings.webhook_adapter_outbound_url.strip()
+        else None
+    )
+
+    configured: dict[ChatAdapterKind, ChatAdapter] = {}
+    if telegram_token and settings.telegram_chat_id is not None:
+        configured[ChatAdapterKind.TELEGRAM] = TelegramAdapter(
+            bot_token=telegram_token,
+            chat_id=settings.telegram_chat_id,
+        )
     if discord_token and settings.discord_channel_id is not None:
-        adapters.append(
-            DiscordAdapter(
-                bot_token=discord_token,
-                channel_id=settings.discord_channel_id,
-            )
+        configured[ChatAdapterKind.DISCORD] = DiscordAdapter(
+            bot_token=discord_token,
+            channel_id=settings.discord_channel_id,
+        )
+    if webhook_url is not None:
+        configured[ChatAdapterKind.WEBHOOK] = WebhookAdapter(
+            outbound_url=webhook_url,
+            secret=_secret_value(settings.chat_webhook_secret),
         )
 
-    if settings.webhook_adapter_outbound_url and settings.webhook_adapter_outbound_url.strip():
-        adapters.append(
-            WebhookAdapter(
-                outbound_url=settings.webhook_adapter_outbound_url.strip(),
-                secret=_secret_value(settings.chat_webhook_secret),
+    selected = settings.chat_adapter
+    if selected is ChatAdapterKind.NONE:
+        return None
+
+    if selected is not None:
+        adapter = configured.get(selected)
+        if adapter is None:
+            required_vars = {
+                ChatAdapterKind.TELEGRAM: "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID",
+                ChatAdapterKind.DISCORD: "DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID",
+                ChatAdapterKind.WEBHOOK: "WEBHOOK_ADAPTER_OUTBOUND_URL",
+            }
+            raise ValueError(
+                f"CHAT_ADAPTER={selected.value!r} is selected, but required settings are "
+                f"missing ({required_vars[selected]})."
             )
+        return adapter
+
+    if len(configured) > 1:
+        names = ", ".join(kind.value for kind in configured)
+        raise ValueError(
+            f"Multiple ChatOps adapters are configured ({names}), but only one adapter "
+            "may be active at a time. Set CHAT_ADAPTER=telegram|discord|webhook|none "
+            "or remove unused adapter credentials."
         )
-    return adapters
+
+    return next(iter(configured.values()), None)
 
 
 def build_default_container(settings: Settings) -> AppContainer:
@@ -562,7 +580,7 @@ def build_default_container(settings: Settings) -> AppContainer:
         store=store,
         executor=registry.execute_approved_action,
     )
-    adapters = _build_adapters(settings)
+    adapter = _build_adapter(settings)
     container = AppContainer(
         settings=settings,
         store=store,
@@ -570,7 +588,7 @@ def build_default_container(settings: Settings) -> AppContainer:
         registry=registry,
         orchestrator=orchestrator,
         approval_gate=approval_gate,
-        adapters=adapters,
+        adapter=adapter,
     )
     container.bind_adapter_handlers()
     return container

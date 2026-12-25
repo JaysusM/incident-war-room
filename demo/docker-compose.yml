@@ -1,0 +1,128 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: warroom_demo
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: demo_admin_password
+    volumes:
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d warroom_demo"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  demo-vcs-mcp:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    command: ["python", "-m", "demo.vcs_mcp"]
+    environment:
+      PORT: "9101"
+      DEMO_VCS_PUBLIC_URL: "http://localhost:9101"
+    ports:
+      - "9101:9101"
+
+  demo-logs-mcp:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    command: ["python", "-m", "demo.logs_mcp"]
+    environment:
+      PORT: "9102"
+    ports:
+      - "9102:9102"
+
+  demo-db-mcp:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    command: ["python", "-m", "demo.db_mcp"]
+    environment:
+      PORT: "9103"
+      DEMO_POSTGRES_DSN: "postgresql://warroom_readonly:warroom_readonly_pass@postgres:5432/warroom_demo"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "9103:9103"
+
+  demo-chat-ui:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    command: ["python", "-m", "demo.chat_ui"]
+    environment:
+      PORT: "8080"
+      WARROOM_URL: "http://warroom:8000"
+      DEMO_VCS_URL: "http://demo-vcs-mcp:9101"
+      DEMO_LOGS_URL: "http://demo-logs-mcp:9102"
+      DEMO_POSTGRES_ADMIN_DSN: "postgresql://postgres:demo_admin_password@postgres:5432/warroom_demo"
+      DEMO_POSTGRES_READONLY_DSN: "postgresql://warroom_readonly:warroom_readonly_pass@postgres:5432/warroom_demo"
+      CHAT_WEBHOOK_SECRET: "demo-webhook-secret"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      warroom:
+        condition: service_started
+      demo-vcs-mcp:
+        condition: service_started
+      demo-logs-mcp:
+        condition: service_started
+    ports:
+      - "8080:8080"
+
+  warroom:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      # Only LLM configuration (model + provider keys) is inherited from root `.env`.
+      # All chat tokens, real MCP credentials, and personal approver IDs are cleared so the
+      # demo sandbox stays 100% isolated on the local web UI (`CHAT_ADAPTER=webhook`).
+      API_HOST: "0.0.0.0"
+      API_PORT: "8000"
+      DATABASE_PATH: "/app/data/demo_warroom.db"
+      AUTHORIZED_APPROVERS: "${DEMO_APPROVERS:-webhook:lead-dev}"
+      CHAT_ADAPTER: "webhook"
+      CHAT_WEBHOOK_SECRET: "demo-webhook-secret"
+      WEBHOOK_ADAPTER_OUTBOUND_URL: "http://demo-chat-ui:8080/outbound"
+      # Explicitly clear personal chat bot tokens inherited from root `.env`
+      TELEGRAM_BOT_TOKEN: ""
+      TELEGRAM_CHAT_ID: ""
+      DISCORD_BOT_TOKEN: ""
+      DISCORD_CHANNEL_ID: ""
+      GITHUB_WEBHOOK_SECRET: ""
+      SENTRY_WEBHOOK_SECRET: ""
+      # Route all MCP calls exclusively to the local fake sandbox containers
+      GITHUB_TOKEN: ""
+      GITHUB_MCP_URL: "http://demo-vcs-mcp:9101/mcp"
+      GITHUB_MCP_COMMAND: ""
+      GITHUB_MCP_TOOLSETS: "all"
+      SERVER_LOGS_MCP_URL: "http://demo-logs-mcp:9102/mcp"
+      SERVER_LOGS_MCP_COMMAND: ""
+      DATABASE_MCP_URL: "http://demo-db-mcp:9103/mcp"
+      DATABASE_MCP_COMMAND: ""
+      # Clear other optional MCPs so no external SaaS services are contacted
+      GITLAB_TOKEN: ""
+      GITLAB_MCP_URL: ""
+      GITLAB_MCP_COMMAND: ""
+      SENTRY_AUTH_TOKEN: ""
+      SENTRY_ORG: ""
+      SENTRY_MCP_URL: ""
+      SENTRY_MCP_COMMAND: ""
+      LINEAR_API_KEY: ""
+      LINEAR_MCP_URL: ""
+      LINEAR_MCP_COMMAND: ""
+    volumes:
+      - ../.credentials:/app/.credentials:ro
+    depends_on:
+      - demo-vcs-mcp
+      - demo-logs-mcp
+      - demo-db-mcp
+    ports:
+      - "8000:8000"

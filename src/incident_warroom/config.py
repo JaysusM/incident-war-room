@@ -16,6 +16,15 @@ class RuntimeMode(StrEnum):
     LIVE = "live"
 
 
+class ChatAdapterKind(StrEnum):
+    """Single active ChatOps channel adapter allowed per deployment."""
+
+    NONE = "none"
+    TELEGRAM = "telegram"
+    DISCORD = "discord"
+    WEBHOOK = "webhook"
+
+
 class Settings(BaseSettings):
     """Typed runtime configuration for `incident-warroom`.
 
@@ -93,12 +102,22 @@ class Settings(BaseSettings):
     mcp_cutoff_failure_threshold: int = 3
     mcp_cutoff_reset_seconds: float = 30.0
 
-    # ChatOps adapters
+    # ChatOps adapter (only one active channel is allowed at a time)
+    chat_adapter: ChatAdapterKind | None = None
     discord_bot_token: SecretStr | None = None
     discord_channel_id: int | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: int | None = None
     webhook_adapter_outbound_url: str | None = None
+
+    @field_validator("chat_adapter", mode="before")
+    @classmethod
+    def _normalize_chat_adapter(cls, value: object) -> object:
+        """Normalize `CHAT_ADAPTER` case and treat blank values as `None`."""
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or None
+        return value
 
     @field_validator(
         "discord_channel_id",
@@ -156,10 +175,15 @@ class Settings(BaseSettings):
         if self.google_cloud_location and self.google_cloud_location.strip():
             os.environ.setdefault("GOOGLE_CLOUD_LOCATION", self.google_cloud_location.strip())
         if self.google_application_credentials and self.google_application_credentials.strip():
-            os.environ.setdefault(
-                "GOOGLE_APPLICATION_CREDENTIALS",
-                self.google_application_credentials.strip(),
-            )
+            creds_path = Path(self.google_application_credentials.strip())
+            if not creds_path.exists():
+                container_candidate = Path("/app/.credentials") / creds_path.name
+                if container_candidate.exists():
+                    os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = str(container_candidate)
+                else:
+                    os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", str(creds_path))
+            else:
+                os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", str(creds_path))
         if self.openrouter_api_key is not None:
             key = self.openrouter_api_key.get_secret_value().strip()
             if key:

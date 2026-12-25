@@ -29,7 +29,7 @@ from incident_warroom.agent.schemas import (
 from incident_warroom.agent.toolset import truncate_tool_output
 from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.api.app import build_default_container, create_app
-from incident_warroom.config import RuntimeMode, Settings
+from incident_warroom.config import ChatAdapterKind, RuntimeMode, Settings
 from incident_warroom.domain.errors import ProtectedPathError
 from incident_warroom.domain.models import (
     ActionRisk,
@@ -81,14 +81,19 @@ def test_apply_llm_api_keys_bridges_env_without_overwriting_existing(
 
 
 def test_settings_treats_blank_env_values_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Blank `.env` lines like `DISCORD_CHANNEL_ID=` parse cleanly as `None`."""
+    """Blank `.env` lines parse as `None`, and `CHAT_ADAPTER` normalizes case."""
     monkeypatch.setenv("DISCORD_CHANNEL_ID", "")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "   ")
+    monkeypatch.setenv("CHAT_ADAPTER", "   ")
 
     settings = Settings()
 
     assert settings.discord_channel_id is None
     assert settings.telegram_chat_id is None
+    assert settings.chat_adapter is None
+
+    monkeypatch.setenv("CHAT_ADAPTER", " Webhook ")
+    assert Settings().chat_adapter is ChatAdapterKind.WEBHOOK
 
 
 def test_stdio_mcp_client_parses_command_line_and_merges_env() -> None:
@@ -261,39 +266,80 @@ async def test_agent_readonly_mcp_tool_loop_grounds_citations_and_blocks_sql_wri
     assert result.report.proposed_actions[0].status is ApprovalStatus.PENDING
 
 
-def test_build_default_container_live_wires_http_stdio_mcps_and_adapters(
+def test_build_default_container_live_enforces_single_chat_adapter(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """In live mode, `build_default_container` wires HTTP/stdio MCPs, adapters, and LLM keys."""
+    """Live mode wires HTTP/stdio MCPs and enforces strictly one active ChatOps adapter."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    settings = Settings(
-        warroom_mode=RuntimeMode.LIVE,
-        database_path=tmp_path / "live.db",
-        authorized_approvers="telegram:111,discord:222",
-        llm_model="test",
-        openai_api_key=SecretStr("sk-live-test"),
-        github_token=SecretStr("ghp_live_token"),
-        github_mcp_url="https://mcp.example.com/github",
-        database_mcp_command="uvx mcp-postgres --readonly",
-        telegram_bot_token=SecretStr("123:tg-token"),
-        telegram_chat_id=98765,
-        discord_bot_token=SecretStr("dc-token"),
-        discord_channel_id=54321,
-        webhook_adapter_outbound_url="https://hooks.example.com/warroom",
+    shared_kwargs: dict[str, Any] = {
+        "warroom_mode": RuntimeMode.LIVE,
+        "database_path": tmp_path / "live.db",
+        "authorized_approvers": "telegram:111,discord:222,webhook:lead-dev",
+        "llm_model": "test",
+        "openai_api_key": SecretStr("sk-live-test"),
+        "github_token": SecretStr("ghp_live_token"),
+        "github_mcp_url": "https://mcp.example.com/github",
+        "database_mcp_command": "uvx mcp-postgres --readonly",
+        "telegram_bot_token": SecretStr("123:tg-token"),
+        "telegram_chat_id": 98765,
+        "discord_bot_token": SecretStr("dc-token"),
+        "discord_channel_id": 54321,
+        "webhook_adapter_outbound_url": "https://hooks.example.com/warroom",
+    }
+
+    # Ambiguous multi-adapter config without CHAT_ADAPTER is rejected immediately
+    with pytest.raises(ValueError, match="Multiple ChatOps adapters are configured"):
+        build_default_container(Settings(**shared_kwargs))
+
+    # Explicit CHAT_ADAPTER selects ONLY that adapter and ignores the other tokens
+    webhook_container = build_default_container(
+        Settings(chat_adapter=ChatAdapterKind.WEBHOOK, **shared_kwargs)
     )
-
-    container = build_default_container(settings)
-
     assert os.environ["OPENAI_API_KEY"] == "sk-live-test"
-    assert len(container.all_adapters) == 3
-    assert any(isinstance(a, TelegramAdapter) for a in container.all_adapters)
-    assert any(isinstance(a, DiscordAdapter) for a in container.all_adapters)
-    assert any(isinstance(a, WebhookAdapter) for a in container.all_adapters)
+    assert isinstance(webhook_container.adapter, WebhookAdapter)
 
-    providers = container.registry._providers  # pyright: ignore[reportPrivateUsage]
+    providers = webhook_container.registry._providers  # pyright: ignore[reportPrivateUsage]
     assert isinstance(providers[McpServerName.GITHUB], LiveMcpClient)
     assert isinstance(providers[McpServerName.DATABASE], StdioMcpClient)
+
+    telegram_container = build_default_container(
+        Settings(chat_adapter=ChatAdapterKind.TELEGRAM, **shared_kwargs)
+    )
+    assert isinstance(telegram_container.adapter, TelegramAdapter)
+
+    discord_container = build_default_container(
+        Settings(chat_adapter=ChatAdapterKind.DISCORD, **shared_kwargs)
+    )
+    assert isinstance(discord_container.adapter, DiscordAdapter)
+
+    none_container = build_default_container(
+        Settings(chat_adapter=ChatAdapterKind.NONE, **shared_kwargs)
+    )
+    assert none_container.adapter is None
+
+    # Explicit selection with missing required credentials fails fast
+    with pytest.raises(ValueError, match="TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID"):
+        build_default_container(
+            Settings(
+                warroom_mode=RuntimeMode.LIVE,
+                database_path=tmp_path / "missing.db",
+                llm_model="test",
+                chat_adapter=ChatAdapterKind.TELEGRAM,
+            )
+        )
+
+    # Single configured adapter auto-selects cleanly when CHAT_ADAPTER is unset
+    auto_single = build_default_container(
+        Settings(
+            warroom_mode=RuntimeMode.LIVE,
+            database_path=tmp_path / "auto.db",
+            llm_model="test",
+            telegram_bot_token=SecretStr("123:tg-token"),
+            telegram_chat_id=98765,
+        )
+    )
+    assert isinstance(auto_single.adapter, TelegramAdapter)
 
 
 def test_live_providers_default_to_official_mcp_urls_and_allow_self_hosted_overrides(
@@ -357,7 +403,7 @@ async def test_fastapi_lifespan_starts_stops_adapters_and_updates_tracked_messag
     )
     container = build_default_container(settings)
     memory = MemoryAdapter()
-    container.adapters.append(memory)
+    container.adapter = memory
     app = create_app(settings=settings, container=container)
 
     assert memory.started is False
@@ -424,7 +470,7 @@ async def test_telegram_in_place_progress_edits_and_replaces_with_final_report(
     )
     container = build_default_container(settings)
     telegram = TelegramAdapter(bot_token="123:stub", chat_id=1, bot=fake_bot)
-    container.adapters.append(telegram)
+    container.adapter = telegram
     container.bind_adapter_handlers()
 
     await telegram.handle_inbound_message(
@@ -496,7 +542,7 @@ async def test_failed_investigation_preserves_partial_tokens_and_cost_in_chat_an
         max_tool_requests=2,
     )
     telegram = TelegramAdapter(bot_token="123:stub", chat_id=1, bot=fake_bot)
-    container.adapters.append(telegram)
+    container.adapter = telegram
     container.bind_adapter_handlers()
 
     with pytest.raises(InvestigationRunError) as exc_info:
