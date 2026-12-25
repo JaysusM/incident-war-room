@@ -435,7 +435,7 @@ Ready-to-copy script & hook examples:
 
 ## Self-Hosted Docker Deployment (GHCR)
 
-Every SemVer Git tag (`v*.*.*`, e.g. `git tag v0.1.0 && git push origin v0.1.0`) triggers [.github/workflows/release-docker.yml](.github/workflows/release-docker.yml), which verifies all four quality gates and publishes a multi-arch (`linux/amd64`, `linux/arm64`), non-root production image to **GitHub Container Registry**:
+Every SemVer Git tag (`v*.*.*`, e.g. `git tag v1.0.0 && git push origin v1.0.0`) triggers [.github/workflows/release-docker.yml](.github/workflows/release-docker.yml), which verifies all four quality gates and publishes a multi-arch (`linux/amd64`, `linux/arm64`), non-root production image to **GitHub Container Registry**:
 
 ```bash
 docker run -d \
@@ -447,7 +447,7 @@ docker run -d \
   ghcr.io/jaysusm/incident-war-room:latest
 ```
 
-To pin a specific release, replace `:latest` with `:v0.1.0` (or build locally with `docker build -t incident-war-room:local .`). The container runs as non-root user `warroom` (`UID 1000`), automatically runs Alembic migrations on startup against `/app/data/incident_warroom.db`, and exposes a built-in Docker `HEALTHCHECK` on `/health`.
+To pin a specific release, replace `:latest` with `:v1.0.0` (or build locally with `docker build -t incident-war-room:local .`). The container runs as non-root user `warroom` (`UID 1000`), automatically runs Alembic migrations on startup against `/app/data/incident_warroom.db`, and exposes a built-in Docker `HEALTHCHECK` on `/health`.
 
 ## Production Deployment Checklist
 
