@@ -96,6 +96,12 @@ class Settings(BaseSettings):
     database_mcp_url: str | None = None
     database_mcp_command: str | None = None
 
+    # Optional repository graph pre-check (reads repo-graph.json from the named repo via VCS MCP)
+    repo_graph_enabled: bool = True
+    repo_graph_path: str = "repo-graph.json"
+    repo_graph_cache_ttl_seconds: float = Field(default=300.0, ge=0.0)
+    repo_graph_max_prompt_chars: int = Field(default=4_000, ge=500)
+
     # MCP resilience defaults (timeouts, retries, and failure cutoff cooldown)
     mcp_timeout_seconds: float = 15.0
     mcp_max_retries: int = 2

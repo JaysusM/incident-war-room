@@ -74,7 +74,7 @@ class WebhookAdapter:
             self._owned_client = httpx.AsyncClient(timeout=self._timeout_seconds)
         return self._owned_client
 
-    async def receive_message(self, message: InboundMessage) -> InvestigationReport:
+    async def receive_message(self, message: InboundMessage) -> InvestigationReport | None:
         """Forward an inbound webhook chat message to the investigation handler."""
         if self._on_message is None:
             raise RuntimeError("WebhookAdapter has no `on_message` handler configured.")
@@ -87,6 +87,17 @@ class WebhookAdapter:
         actor = callback.actor if ":" in callback.actor else f"{self.platform}:{callback.actor}"
         normalized = callback.model_copy(update={"actor": actor, "platform": self.platform})
         return await self._on_approval(normalized)
+
+    async def post_notice(self, text: str) -> None:
+        """POST a short clarification or prompt notice to `outbound_url`."""
+        payload: dict[str, Any] = {"event": "notice", "text": text}
+        body = json.dumps(payload, sort_keys=True).encode("utf-8")
+        response = await self._get_client().post(
+            self._outbound_url,
+            content=body,
+            headers=self._headers_for(body),
+        )
+        response.raise_for_status()
 
     async def post_report(
         self,

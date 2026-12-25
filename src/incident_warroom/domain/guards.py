@@ -30,6 +30,8 @@ PROTECTED_PATH_PATTERNS: Final[tuple[str, ...]] = (
     "k8s/*",
     "helm/*",
     "infra/*",
+    ".warroom/*",
+    "repo-graph.json",
     ".env",
     ".env.*",
 )

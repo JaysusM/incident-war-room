@@ -18,6 +18,7 @@ from incident_warroom.agent.llm import RETRYABLE_LLM_STATUS_CODES, resolve_agent
 from incident_warroom.agent.prompts import SYSTEM_INSTRUCTIONS, build_investigation_prompt
 from incident_warroom.agent.proposals import build_proposed_pr_action
 from incident_warroom.agent.redaction import RedactionFilter
+from incident_warroom.agent.repo_graph import RepoGraphLoader
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
     ProgressReporter,
@@ -55,6 +56,7 @@ class TriageOrchestrator:
         citation_verifier: CitationVerifier | None = None,
         redaction_filter: RedactionFilter | None = None,
         policy: AccessPolicy | None = None,
+        repo_graph_loader: RepoGraphLoader | None = None,
         max_tool_requests: int = 20,
         max_input_tokens: int = 250_000,
         max_tool_output_chars: int = 6_000,
@@ -75,6 +77,7 @@ class TriageOrchestrator:
         self._verifier = citation_verifier or CitationVerifier()
         self._redactor = redaction_filter or RedactionFilter()
         self._policy = policy or AccessPolicy(authorized_approvers=frozenset())
+        self._repo_graph_loader = repo_graph_loader
         self._max_tool_requests = max_tool_requests
         self._max_input_tokens = max_input_tokens
         self._max_tool_output_chars = max_tool_output_chars
@@ -178,10 +181,21 @@ class TriageOrchestrator:
             skipped_servers=list(discovered.skipped_servers),
             latencies_ms={},
         )
+        repo_graph_map: str | None = None
+        if self._repo_graph_loader is not None:
+            repo_graph_map = await self._repo_graph_loader.load_prompt_map(
+                event,
+                registry,
+                discovered,
+            )
+            if repo_graph_map is not None and on_progress is not None:
+                await on_progress(38, "Loaded repo-graph.json. Targeting relevant files...")
+
         prompt = build_investigation_prompt(
             event,
             initial_context,
             available_tools=discovered.readonly_tools,
+            repo_graph_map=repo_graph_map,
         )
         run_result, elapsed_ms = await self._execute_run(
             event=event,

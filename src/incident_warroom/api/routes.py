@@ -5,6 +5,7 @@ import uuid
 from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import SecretStr
 
 from incident_warroom import __version__
@@ -116,10 +117,10 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
 
     @router.post(
         "/webhooks/chat/{platform}",
-        response_model=InvestigationResponse,
+        response_model=None,
         tags=["webhooks"],
     )
-    async def chat_webhook(platform: str, request: Request) -> InvestigationResponse:
+    async def chat_webhook(platform: str, request: Request) -> InvestigationResponse | JSONResponse:
         """Ingest a generic chat webhook (Slack, Teams, Mattermost, or custom URL)."""
         raw = await _read_verified_json(
             request,
@@ -129,8 +130,28 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             error_detail="Invalid chat webhook signature.",
         )
         parsed = ChatWebhookRequest.model_validate(raw)
-        _, event = normalize_chat_webhook(platform, parsed)
-        return await _run_or_503(event)
+        message, event = normalize_chat_webhook(platform, parsed)
+        resolved_message, prompt = container.resolve_message_repository(message)
+        if resolved_message is None:
+            if container.adapter is not None and prompt is not None:
+                await container.adapter.post_notice(prompt)
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content={"status": "needs_repository", "message": prompt},
+            )
+        resolved_event = event.model_copy(
+            update={
+                "event_id": f"chat-{message.platform}-{resolved_message.message_id}",
+                "title": (
+                    resolved_message.text.strip().splitlines()[0][:120]
+                    if resolved_message.text.strip()
+                    else event.title
+                ),
+                "summary": resolved_message.text,
+                "repository": resolved_message.repository,
+            }
+        )
+        return await _run_or_503(resolved_event)
 
     @router.post(
         "/webhooks/github",

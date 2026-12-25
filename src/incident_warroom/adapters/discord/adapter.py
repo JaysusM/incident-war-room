@@ -95,7 +95,7 @@ class DiscordAdapter:
         author_id: int | str,
         content: str,
         repository: str | None = None,
-    ) -> InvestigationReport:
+    ) -> InvestigationReport | None:
         """Normalize a Discord channel message and delegate to `on_message`."""
         if self._on_message is None:
             raise RuntimeError("DiscordAdapter has no `on_message` handler configured.")
@@ -169,6 +169,11 @@ class DiscordAdapter:
             channel = await self._resolve_channel()
             message: Any = await channel.fetch_message(int(message_id))
             await message.edit(content=f"Investigation could not complete: {error}", view=None)
+
+    async def post_notice(self, text: str) -> None:
+        """Send a concise plain-text clarification or prompt to the Discord channel."""
+        channel = await self._resolve_channel()
+        await channel.send(content=text[:2000])
 
     async def post_report(
         self,

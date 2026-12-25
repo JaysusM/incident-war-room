@@ -1,7 +1,9 @@
 """Runtime dependency container coordinating investigations, approvals, and ChatOps."""
 
 import logging
+import re
 from dataclasses import dataclass, field
+from typing import Final
 
 from incident_warroom.adapters.base import ChatAdapter
 from incident_warroom.adapters.discord import DiscordAdapter
@@ -27,6 +29,140 @@ from incident_warroom.mcp.registry import McpRegistry
 from incident_warroom.storage.store import SqliteApprovalStore
 
 logger = logging.getLogger(__name__)
+
+ASK_REPOSITORY_PROMPT: Final[str] = (
+    "Which repository should I investigate? Reply with `owner/repo` "
+    "(for example: `acme/checkout-service`) and I'll investigate your previous message."
+)
+
+_REPO_URL_RE = re.compile(
+    r"https?://(?:github\.com|gitlab\.com)/([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)",
+    re.IGNORECASE,
+)
+_BARE_REPO_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)$")
+_EXPLICIT_REPO_RE = re.compile(
+    r"\b(?:repo|repository)\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)",
+    re.IGNORECASE,
+)
+_PROSE_REPO_RE = re.compile(
+    r"(?<![A-Za-z0-9_./:-])"
+    r"([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*)"
+    r"(?![A-Za-z0-9_./-])"
+)
+_NON_REPO_OWNERS: Final[frozenset[str]] = frozenset(
+    {
+        "src",
+        "app",
+        "lib",
+        "bin",
+        "api",
+        "web",
+        "docs",
+        "doc",
+        "test",
+        "tests",
+        "demo",
+        "config",
+        "etc",
+        "var",
+        "usr",
+        "tmp",
+        "ci",
+        "pr",
+        "mr",
+        "ui",
+        "ux",
+        "db",
+        "io",
+        "bot",
+        "http",
+        "https",
+        "read",
+        "write",
+        "and",
+        "or",
+        "in",
+        "on",
+        "for",
+        "emails",
+        "cards",
+        "non",
+        "pre",
+        "post",
+        "get",
+        "put",
+        "patch",
+        "delete",
+        "v1",
+        "v2",
+        "v3",
+    }
+)
+_FILE_SUFFIXES: Final[tuple[str, ...]] = (
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".json",
+    ".yml",
+    ".yaml",
+    ".sql",
+    ".md",
+    ".toml",
+    ".env",
+    ".txt",
+    ".sh",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".rb",
+    ".astro",
+    ".css",
+    ".html",
+    ".tf",
+    ".tfvars",
+)
+
+
+def _normalize_repo_candidate(candidate: str) -> str | None:
+    cleaned = candidate.strip().rstrip(".,;:!?)").removesuffix(".git")
+    if "/" not in cleaned:
+        return None
+    owner, repo = cleaned.split("/", 1)
+    if not owner or not repo:
+        return None
+    if owner.lower() in _NON_REPO_OWNERS:
+        return None
+    if repo.lower().endswith(_FILE_SUFFIXES):
+        return None
+    if owner.isupper() and repo.isupper():
+        return None
+    return f"{owner}/{repo}"
+
+
+def extract_repository_from_text(text: str) -> str | None:
+    """Extract an `owner/repo` reference from chat text while ignoring paths and acronyms."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+
+    if (url_match := _REPO_URL_RE.search(stripped)) is not None:
+        return _normalize_repo_candidate(url_match.group(1))
+
+    if (bare_match := _BARE_REPO_RE.match(stripped)) is not None:
+        return _normalize_repo_candidate(bare_match.group(1))
+
+    if (explicit_match := _EXPLICIT_REPO_RE.search(stripped)) is not None:
+        return _normalize_repo_candidate(explicit_match.group(1))
+
+    for match in _PROSE_REPO_RE.finditer(stripped):
+        normalized = _normalize_repo_candidate(match.group(1))
+        if normalized is not None:
+            return normalized
+    return None
 
 
 def _inbound_message_to_event(message: InboundMessage) -> IncidentEvent:
@@ -58,6 +194,11 @@ class AppContainer:
     approval_gate: ApprovalGateService
     adapter: ChatAdapter | None = None
     _initialized: bool = field(default=False, init=False, repr=False)
+    _pending_messages: dict[tuple[str, str, str], InboundMessage] = field(
+        default_factory=dict[tuple[str, str, str], InboundMessage],
+        init=False,
+        repr=False,
+    )
     _action_messages: dict[str, tuple[ChatAdapter, str]] = field(
         default_factory=dict[str, tuple[ChatAdapter, str]],
         init=False,
@@ -74,7 +215,7 @@ class AppContainer:
             msg: InboundMessage,
             *,
             bound_adapter: ChatAdapter = adapter,
-        ) -> InvestigationReport:
+        ) -> InvestigationReport | None:
             return await self.handle_inbound_message(msg, source_adapter=bound_adapter)
 
         skip_self = adapter if isinstance(adapter, (TelegramAdapter, DiscordAdapter)) else None
@@ -120,14 +261,62 @@ class AppContainer:
             await self.adapter.stop()
         logger.info("Incident Warroom stopped.")
 
+    def resolve_message_repository(
+        self,
+        message: InboundMessage,
+    ) -> tuple[InboundMessage | None, str | None]:
+        """Require a repository before investigating; remember the prompt until replied.
+
+        Returns `(resolved_message, None)` when a repository is known (merging any prior
+        saved prompt for the same `(platform, channel_id, sender)`), or `(None, prompt)`
+        when the bot should ask the user which repository to investigate first.
+        """
+        key = (message.platform, message.channel_id, message.sender)
+        repo = (message.repository or "").strip() or extract_repository_from_text(message.text)
+
+        if not repo:
+            self._pending_messages[key] = message
+            logger.info(
+                "[%s-%s] Missing repository name; saved message and waiting for user reply",
+                message.platform,
+                message.message_id,
+            )
+            return None, ASK_REPOSITORY_PROMPT
+
+        previous = self._pending_messages.pop(key, None)
+        if previous is not None:
+            reply_text = message.text.strip()
+            bare_reply = _BARE_REPO_RE.match(reply_text) is not None or (
+                _REPO_URL_RE.fullmatch(reply_text) is not None
+            )
+            combined_text = previous.text if bare_reply else f"{previous.text}\n\n{reply_text}"
+            resolved = previous.model_copy(
+                update={
+                    "message_id": message.message_id,
+                    "text": combined_text,
+                    "repository": repo,
+                    "received_at": message.received_at,
+                }
+            )
+            return resolved, None
+
+        if message.repository != repo:
+            return message.model_copy(update={"repository": repo}), None
+        return message, None
+
     async def handle_inbound_message(
         self,
         message: InboundMessage,
         *,
         source_adapter: ChatAdapter | None = None,
-    ) -> InvestigationReport:
-        """Investigate an inbound chat message and publish the dual report back to chat."""
-        event = _inbound_message_to_event(message)
+    ) -> InvestigationReport | None:
+        """Ask for repository first when missing; otherwise investigate and publish report."""
+        resolved, prompt = self.resolve_message_repository(message)
+        if resolved is None:
+            if source_adapter is not None and prompt is not None:
+                await source_adapter.post_notice(prompt)
+            return None
+        event = _inbound_message_to_event(resolved)
         response = await self.run_investigation(event, target_adapter=source_adapter)
         return response.report
 

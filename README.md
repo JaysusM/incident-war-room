@@ -419,6 +419,20 @@ To test the entire stack (fake VCS repo + fake Server Logs + PostgreSQL with rea
 docker compose -f demo/docker-compose.yml up --build
 ```
 
+## Faster Investigations with `repo-graph.json`
+
+To avoid spending multiple LLM round-trips listing directories and searching files on every incident, target repositories can include a compact **`repo-graph.json`** at the repository root (generated automatically before commit via a Husky or `pre-commit` hook).
+
+1. **Repository Required First:** When a chat message does not name a repository (e.g. `owner/repo`), `incident-warroom` does **not** run any MCP or LLM calls—it saves the message, asks which repository to investigate, and then combines the saved message with the user's reply.
+2. **Turn-0 Pre-Check:** Once a repository is known, `incident-warroom` checks for `REPO_GRAPH_PATH` (`repo-graph.json` by default) directly inside that repository using the **already-configured read-only VCS MCP** (cached in memory for `REPO_GRAPH_CACHE_TTL_SECONDS`). No extra URL or auth token is required.
+3. **Query-Scoped Injection:** Top matching files + 1-hop import neighbors are formatted into a token-bounded map (`REPO_GRAPH_MAX_PROMPT_CHARS=4000`), redacted, and injected inside `<untrusted_data source="repo_graph">` so the agent jumps straight to `get_file_contents` on target files.
+4. **Graceful Fallback & Protected Path:** Missing graphs fall back silently to normal dynamic MCP exploration. `repo-graph.json` and `.warroom/*` are protected in `PROTECTED_PATH_PATTERNS` so bot-proposed PRs/MRs can never modify them.
+
+Ready-to-copy script & hook examples:
+- **Standalone generator script (stdlib Python):** [scripts/generate_repo_graph.py](scripts/generate_repo_graph.py)
+- **Husky pre-commit hook (JS/TS):** [docs/hooks/husky-pre-commit.sh](docs/hooks/husky-pre-commit.sh)
+- **`pre-commit` hook (Python/polyglot):** [docs/hooks/pre-commit-config.yaml](docs/hooks/pre-commit-config.yaml)
+
 ## Production Deployment Checklist
 
 1. **Apply schema migrations** before starting workers: `uv run alembic upgrade head`.

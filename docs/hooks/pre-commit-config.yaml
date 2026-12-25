@@ -1,0 +1,13 @@
+# Example `.pre-commit-config.yaml` hook for Python / polyglot target repositories.
+# Copy `scripts/generate_repo_graph.py` into your target repo's `scripts/` folder and run
+# `pre-commit install` so `repo-graph.json` stays up to date automatically before every commit.
+
+repos:
+  - repo: local
+    hooks:
+      - id: generate-repo-graph
+        name: Generate repo-graph.json for Incident Warroom
+        entry: sh -c 'python3 scripts/generate_repo_graph.py --repo . --out repo-graph.json && git add repo-graph.json'
+        language: system
+        pass_filenames: false
+        always_run: true

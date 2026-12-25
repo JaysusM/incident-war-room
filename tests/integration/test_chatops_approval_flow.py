@@ -131,6 +131,7 @@ async def test_end_to_end_chatops_investigation_and_idempotent_pr_approval(
             repository="org/checkout",
         )
     )
+    assert report is not None
     assert all(c.verified for c in report.citations)
     assert len(report.proposed_actions) == 1
     assert github.tool_calls == []

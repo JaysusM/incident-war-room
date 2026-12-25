@@ -12,7 +12,7 @@ from incident_warroom.domain.models import (
     ProposedAction,
 )
 
-type MessageHandler = Callable[[InboundMessage], Awaitable[InvestigationReport]]
+type MessageHandler = Callable[[InboundMessage], Awaitable[InvestigationReport | None]]
 type ApprovalHandler = Callable[[ApprovalCallback], Awaitable[ProposedAction]]
 
 
@@ -32,6 +32,10 @@ class ChatAdapter(Protocol):
         telemetry: TriageTelemetry,
     ) -> str:
         """Render and publish a dual non-technical/technical report with approval buttons."""
+        ...
+
+    async def post_notice(self, text: str) -> None:
+        """Send a short plain-text prompt or clarification back to the chat channel."""
         ...
 
     async def update_action_status(self, message_id: str, action: ProposedAction) -> None:

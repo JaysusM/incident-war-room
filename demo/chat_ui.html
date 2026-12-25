@@ -2370,7 +2370,7 @@
       if (!files[activeRepoFile] && paths.length) activeRepoFile = paths[0];
 
       document.getElementById("repo-file-tabs").innerHTML = paths.map((p) => {
-        const isProtected = p.startsWith(".github/");
+        const isProtected = p.startsWith(".github/") || p === "repo-graph.json" || p.startsWith(".warroom/");
         const tag = isProtected ? `<span class="rbac-tag blocked">Protected Path</span>` : "";
         return `
           <button type="button" class="relation-btn" role="tab" aria-selected="${p === activeRepoFile}" onclick="selectRepoFile('${escapeHtml(p)}')">
@@ -2467,6 +2467,16 @@
             <div class="report-surface error">
               <strong>Investigation could not complete.</strong>
               <pre style="margin:8px 0 0; font-family:var(--font-mono); font-size:12px; white-space:pre-wrap;">${escapeHtml(JSON.stringify(data.detail || data, null, 2))}</pre>
+            </div>
+          `;
+          return;
+        }
+        if (data.status === "needs_repository") {
+          const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          botRow.innerHTML = `
+            <div class="msg-meta">Incident Warroom &middot; ${now}</div>
+            <div class="report-surface" style="padding:14px 16px;">
+              <div class="prose md-content">${renderMarkdown(data.message)}</div>
             </div>
           `;
           return;

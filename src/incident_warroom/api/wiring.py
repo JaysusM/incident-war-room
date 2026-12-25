@@ -7,6 +7,7 @@ from incident_warroom.adapters.base import ChatAdapter
 from incident_warroom.adapters.discord import DiscordAdapter
 from incident_warroom.adapters.telegram import TelegramAdapter
 from incident_warroom.adapters.webhook import WebhookAdapter
+from incident_warroom.agent.repo_graph import RepoGraphLoader
 from incident_warroom.agent.telemetry import TelemetryTracker
 from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.api.container import AppContainer
@@ -250,11 +251,21 @@ def build_default_container(settings: Settings) -> AppContainer:
     fallback_models = (
         [] if settings.warroom_mode is RuntimeMode.OFFLINE else settings.fallback_model_list
     )
+    repo_graph_loader = (
+        RepoGraphLoader(
+            graph_path=settings.repo_graph_path,
+            cache_ttl_seconds=settings.repo_graph_cache_ttl_seconds,
+            max_prompt_chars=settings.repo_graph_max_prompt_chars,
+        )
+        if settings.repo_graph_enabled
+        else None
+    )
     orchestrator = TriageOrchestrator(
         model=model_name,
         fallback_models=fallback_models,
         telemetry_tracker=telemetry,
         policy=policy,
+        repo_graph_loader=repo_graph_loader,
         max_tool_requests=settings.llm_max_tool_requests,
         max_input_tokens=settings.llm_max_input_tokens,
         max_tool_output_chars=settings.llm_max_tool_output_chars,

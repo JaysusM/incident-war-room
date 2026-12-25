@@ -30,7 +30,12 @@ class MemoryAdapter:
         self._on_approval = on_approval
         self.started = False
         self.messages: dict[str, PublishedMessage] = {}
+        self.notices: list[str] = []
         self._counter = 0
+
+    async def post_notice(self, text: str) -> None:
+        """Record a plain-text clarification or prompt in memory."""
+        self.notices.append(text)
 
     async def post_report(
         self,
@@ -60,7 +65,7 @@ class MemoryAdapter:
             update={"status_updates": [*existing.status_updates, action]}
         )
 
-    async def simulate_message(self, message: InboundMessage) -> InvestigationReport:
+    async def simulate_message(self, message: InboundMessage) -> InvestigationReport | None:
         """Invoke the registered `MessageHandler` during offline tests."""
         if self._on_message is None:
             raise RuntimeError("MemoryAdapter has no `on_message` handler configured.")

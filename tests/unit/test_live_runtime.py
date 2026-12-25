@@ -29,11 +29,13 @@ from incident_warroom.agent.schemas import (
 from incident_warroom.agent.toolset import truncate_tool_output
 from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.api.app import build_default_container, create_app
+from incident_warroom.api.container import extract_repository_from_text
 from incident_warroom.config import ChatAdapterKind, RuntimeMode, Settings
 from incident_warroom.domain.errors import ProtectedPathError
 from incident_warroom.domain.models import (
     ActionRisk,
     ApprovalStatus,
+    InboundMessage,
     IncidentEvent,
     IncidentSource,
     McpToolDescriptor,
@@ -728,3 +730,100 @@ async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_dra
         )
     )
     assert "Reason: Branch push rejected" in err_text
+
+
+def test_extract_repository_from_text_handles_slugs_urls_and_ignores_paths() -> None:
+    """Extracts `owner/repo` cleanly while ignoring source file paths and acronyms."""
+    assert extract_repository_from_text("acme/checkout-service") == "acme/checkout-service"
+    assert (
+        extract_repository_from_text("Checkout 500 in acme/checkout-service on SAVE20")
+        == "acme/checkout-service"
+    )
+    assert (
+        extract_repository_from_text("Check https://github.com/JaysusM/astro-portfolio.git")
+        == "JaysusM/astro-portfolio"
+    )
+    assert extract_repository_from_text("repo: org/billing-api") == "org/billing-api"
+    assert extract_repository_from_text("Checkout 500 in src/checkout/pricing.py") is None
+    assert extract_repository_from_text("Pipeline CI/CD failed on PR/MR") is None
+    assert extract_repository_from_text("The app feels slow today") is None
+
+
+async def test_chat_asks_for_repository_first_then_combines_previous_message(
+    tmp_path: Path,
+) -> None:
+    """Missing repo sends a prompt with zero MCP/LLM calls, then combines next reply + repo."""
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "ask_repo.db",
+        authorized_approvers="memory:lead",
+    )
+    container = build_default_container(settings)
+    memory = MemoryAdapter()
+    container.adapter = memory
+
+    # 1. Message with no repository -> bot asks for repo, runs zero investigations
+    first = await container.handle_inbound_message(
+        InboundMessage(
+            message_id="m-1",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="Checkout returns 500 when promo code SAVE20 is used.",
+        ),
+        source_adapter=memory,
+    )
+    assert first is None
+    assert len(memory.messages) == 0
+    assert len(memory.notices) == 1
+    assert "owner/repo" in memory.notices[0]
+
+    # 2. User replies with only the repo -> combines previous message + repo and runs investigation
+    second = await container.handle_inbound_message(
+        InboundMessage(
+            message_id="m-2",
+            platform="memory",
+            channel_id="chan-1",
+            sender="memory:user-1",
+            text="acme/checkout-service",
+        ),
+        source_adapter=memory,
+    )
+    assert second is not None
+    assert len(memory.messages) == 1
+    assert second.incident_id == "memory-m-2"
+    assert second.proposed_actions[0].arguments["repository"] == "acme/checkout-service"
+
+    # 3. Also test HTTP webhook ask-first -> follow-up combine flow
+    app = create_app(settings=settings, container=container)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        ask_resp = await client.post(
+            "/webhooks/chat/webhook",
+            json={
+                "message_id": "wh-1",
+                "channel_id": "demo-warroom",
+                "sender": "webhook:lead-dev",
+                "text": "Users see 500 on checkout.",
+            },
+        )
+        assert ask_resp.status_code == 200
+        assert ask_resp.json()["status"] == "needs_repository"
+
+        run_resp = await client.post(
+            "/webhooks/chat/webhook",
+            json={
+                "message_id": "wh-2",
+                "channel_id": "demo-warroom",
+                "sender": "webhook:lead-dev",
+                "text": "acme/checkout-service",
+            },
+        )
+        assert run_resp.status_code == 200
+        body = run_resp.json()
+        assert body["incident_id"] == "chat-webhook-wh-2"
+        assert body["report"]["proposed_actions"][0]["arguments"]["repository"] == (
+            "acme/checkout-service"
+        )

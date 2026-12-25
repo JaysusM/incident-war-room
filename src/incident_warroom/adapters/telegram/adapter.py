@@ -103,7 +103,7 @@ class TelegramAdapter:
         user_id: int | str,
         text: str,
         repository: str | None = None,
-    ) -> InvestigationReport:
+    ) -> InvestigationReport | None:
         """Normalize a Telegram message and delegate to `on_message`."""
         if self._on_message is None:
             raise RuntimeError("TelegramAdapter has no `on_message` handler configured.")
@@ -182,6 +182,13 @@ class TelegramAdapter:
                 message_id=int(message_id),
                 text=text[:TELEGRAM_MESSAGE_LIMIT],
             )
+
+    async def post_notice(self, text: str) -> None:
+        """Send a concise plain-text clarification or prompt to the Telegram chat."""
+        await self.ensure_bot().send_message(
+            chat_id=self.chat_id,
+            text=text[:TELEGRAM_MESSAGE_LIMIT],
+        )
 
     async def post_report(
         self,

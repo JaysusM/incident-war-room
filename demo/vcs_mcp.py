@@ -51,6 +51,37 @@ jobs:
       - uses: actions/checkout@v4
       - run: pytest
 """,
+    "repo-graph.json": json.dumps(
+        {
+            "schema_version": "1",
+            "repository": "acme/checkout-service",
+            "commit_sha": "8f3a21c9d0e1",
+            "generated_at": "2026-12-25T21:00:00Z",
+            "file_count": 2,
+            "nodes": [
+                {
+                    "path": "src/checkout/pricing.py",
+                    "language": "python",
+                    "summary": "Checkout promo discount pricing logic (apply_promo).",
+                    "symbols": ["apply_promo"],
+                    "routes": [],
+                    "imports": [],
+                    "imported_by": ["src/checkout/routes.py"],
+                },
+                {
+                    "path": "src/checkout/routes.py",
+                    "language": "python",
+                    "summary": "HTTP handlers for POST /checkout operations.",
+                    "symbols": ["handle_checkout"],
+                    "routes": ["POST /checkout"],
+                    "imports": ["src/checkout/pricing.py"],
+                    "imported_by": [],
+                },
+            ],
+        },
+        indent=2,
+    )
+    + "\n",
 }
 
 COMMITS: list[dict[str, str]] = [
