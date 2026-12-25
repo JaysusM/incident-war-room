@@ -1,0 +1,195 @@
+"""HTTP route handlers for health, investigations, signed webhooks, and approvals."""
+
+import json
+import uuid
+from typing import Any, cast
+
+from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import SecretStr
+
+from incident_warroom import __version__
+from incident_warroom.agent.errors import InvestigationRunError
+from incident_warroom.api.container import AppContainer
+from incident_warroom.api.schemas import (
+    ActionDecisionRequest,
+    ChatWebhookRequest,
+    HealthResponse,
+    InvestigationResponse,
+    ManualInvestigationRequest,
+)
+from incident_warroom.api.webhooks import (
+    normalize_chat_webhook,
+    normalize_github_webhook,
+    normalize_manual_investigation,
+    normalize_sentry_webhook,
+    verify_hmac_sha256,
+)
+from incident_warroom.config import Settings
+from incident_warroom.domain.errors import (
+    ActionNotFoundError,
+    ActionNotPermittedError,
+    InvalidStateTransitionError,
+    ProtectedPathError,
+    UnauthorizedApproverError,
+)
+from incident_warroom.domain.models import ApprovalCallback, IncidentEvent, ProposedAction
+from incident_warroom.mcp.errors import McpToolDiscoveryError
+
+
+def _parse_json_dict(body: bytes) -> dict[str, Any]:
+    try:
+        parsed: Any = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON payload.",
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Webhook payload must be a JSON object.",
+        )
+    typed_dict = cast(dict[object, Any], parsed)
+    return {str(k): v for k, v in typed_dict.items()}
+
+
+async def _read_verified_json(
+    request: Request,
+    *,
+    secret: SecretStr | None,
+    signature_header: str,
+    prefix: str = "",
+    error_detail: str,
+) -> dict[str, Any]:
+    """Read request bytes, verify optional HMAC-SHA256 signature, and parse a JSON object."""
+    body = await request.body()
+    if secret is not None:
+        signature = request.headers.get(signature_header)
+        if not verify_hmac_sha256(body, signature, secret.get_secret_value(), prefix=prefix):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=error_detail,
+            )
+    return _parse_json_dict(body)
+
+
+def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
+    """Create the FastAPI `APIRouter` bound to `container` and `settings`."""
+    router = APIRouter()
+
+    async def _run_or_503(event: IncidentEvent) -> InvestigationResponse:
+        try:
+            return await container.run_investigation(event)
+        except McpToolDiscoveryError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        except InvestigationRunError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={
+                    "error": str(exc),
+                    "telemetry": exc.telemetry.model_dump(mode="json"),
+                },
+            ) from exc
+
+    @router.get("/health", response_model=HealthResponse, tags=["system"])
+    async def health() -> HealthResponse:
+        """Return service liveness, version, and active runtime mode."""
+        return HealthResponse(
+            status="ok",
+            service="incident-warroom",
+            version=__version__,
+            mode=settings.warroom_mode,
+        )
+
+    @router.post(
+        "/investigations",
+        response_model=InvestigationResponse,
+        tags=["investigations"],
+    )
+    async def create_investigation(payload: ManualInvestigationRequest) -> InvestigationResponse:
+        """Run a read-only bug investigation from a direct API request."""
+        event = normalize_manual_investigation(payload)
+        return await _run_or_503(event)
+
+    @router.post(
+        "/webhooks/chat/{platform}",
+        response_model=InvestigationResponse,
+        tags=["webhooks"],
+    )
+    async def chat_webhook(platform: str, request: Request) -> InvestigationResponse:
+        """Ingest a generic chat webhook (Slack, Teams, Mattermost, or custom URL)."""
+        raw = await _read_verified_json(
+            request,
+            secret=settings.chat_webhook_secret,
+            signature_header="X-Warroom-Signature-256",
+            prefix="sha256=",
+            error_detail="Invalid chat webhook signature.",
+        )
+        parsed = ChatWebhookRequest.model_validate(raw)
+        _, event = normalize_chat_webhook(platform, parsed)
+        return await _run_or_503(event)
+
+    @router.post(
+        "/webhooks/github",
+        response_model=InvestigationResponse,
+        tags=["webhooks"],
+    )
+    async def github_webhook(request: Request) -> InvestigationResponse:
+        """Ingest optional GitHub issue/workflow webhooks with HMAC-SHA256 verification."""
+        payload = await _read_verified_json(
+            request,
+            secret=settings.github_webhook_secret,
+            signature_header="X-Hub-Signature-256",
+            prefix="sha256=",
+            error_detail="Invalid GitHub webhook signature.",
+        )
+        delivery_id = request.headers.get("X-GitHub-Delivery")
+        event = normalize_github_webhook(payload, delivery_id=delivery_id)
+        return await _run_or_503(event)
+
+    @router.post(
+        "/webhooks/sentry",
+        response_model=InvestigationResponse,
+        tags=["webhooks"],
+    )
+    async def sentry_webhook(request: Request) -> InvestigationResponse:
+        """Ingest optional Sentry issue alert webhooks with HMAC-SHA256 verification."""
+        payload = await _read_verified_json(
+            request,
+            secret=settings.sentry_webhook_secret,
+            signature_header="Sentry-Hook-Signature",
+            error_detail="Invalid Sentry webhook signature.",
+        )
+        event = normalize_sentry_webhook(payload)
+        return await _run_or_503(event)
+
+    @router.post(
+        "/actions/{action_id}/decision",
+        response_model=ProposedAction,
+        tags=["approvals"],
+    )
+    async def decide_action(action_id: str, payload: ActionDecisionRequest) -> ProposedAction:
+        """Route a Human-in-the-Loop approve/dismiss decision into `ApprovalGateService`."""
+        await container.ensure_initialized()
+        callback = ApprovalCallback(
+            action_id=action_id,
+            actor=payload.actor,
+            decision=payload.decision,
+            platform=payload.platform,
+            callback_id=payload.callback_id or f"cb-{uuid.uuid4().hex[:12]}",
+        )
+        try:
+            return await container.handle_approval_callback(callback)
+        except ActionNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except UnauthorizedApproverError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except (ProtectedPathError, ActionNotPermittedError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    return router
