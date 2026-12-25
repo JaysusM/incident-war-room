@@ -46,8 +46,8 @@ class Settings(BaseSettings):
     # LLM configuration (token pricing is computed automatically via genai-prices)
     llm_model: str = "test"
     llm_fallback_models: str = ""
-    llm_max_tool_requests: int = Field(default=15, ge=1)
-    llm_max_input_tokens: int = Field(default=60_000, ge=1000)
+    llm_max_tool_requests: int = Field(default=20, ge=1)
+    llm_max_input_tokens: int = Field(default=250_000, ge=1000)
     llm_max_tool_output_chars: int = Field(default=6_000, ge=500)
     llm_max_retries: int = Field(default=2, ge=0)
     llm_request_timeout_seconds: float = Field(default=45.0, gt=0.0)
