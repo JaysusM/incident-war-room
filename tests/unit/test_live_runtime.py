@@ -26,7 +26,8 @@ from incident_warroom.agent.schemas import (
     DraftCitation,
     DraftProposedPullRequest,
 )
-from incident_warroom.agent.triage import TriageOrchestrator, truncate_tool_output
+from incident_warroom.agent.toolset import truncate_tool_output
+from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.api.app import build_default_container, create_app
 from incident_warroom.config import RuntimeMode, Settings
 from incident_warroom.domain.errors import ProtectedPathError
