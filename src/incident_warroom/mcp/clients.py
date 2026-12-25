@@ -12,7 +12,7 @@ import httpx2
 import mcp
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import CallToolResult, TextContent, Tool
+from mcp.types import CallToolResult, EmbeddedResource, TextContent, TextResourceContents, Tool
 
 from incident_warroom.domain.models import ActionRisk, IncidentEvent, McpToolDescriptor
 from incident_warroom.domain.policy import AccessPolicy
@@ -141,6 +141,18 @@ class BaseMcpClient(ABC):
             return dict(raw_result.structured_content)
 
         text = self._extract_text(raw_result)
+        resources = self._extract_text_resources(raw_result)
+        if resources:
+            if len(resources) == 1:
+                payload: dict[str, Any] = dict(resources[0])
+                if text:
+                    payload["summary"] = text
+                return payload
+            payload = {"resources": resources}
+            if text:
+                payload["summary"] = text
+            return payload
+
         if not text:
             return {}
         try:
@@ -156,6 +168,22 @@ class BaseMcpClient(ABC):
     def _extract_text(result: CallToolResult) -> str:
         parts = [block.text for block in result.content if isinstance(block, TextContent)]
         return "\n".join(parts).strip()
+
+    @staticmethod
+    def _extract_text_resources(result: CallToolResult) -> list[dict[str, Any]]:
+        extracted: list[dict[str, Any]] = []
+        for block in result.content:
+            if isinstance(block, EmbeddedResource) and isinstance(
+                block.resource, TextResourceContents
+            ):
+                extracted.append(
+                    {
+                        "uri": str(block.resource.uri),
+                        "mime_type": block.resource.mime_type,
+                        "content": block.resource.text,
+                    }
+                )
+        return extracted
 
     def _classify_mcp_error(self, exc: mcp.MCPError) -> McpUpstreamError:
         message = str(exc)

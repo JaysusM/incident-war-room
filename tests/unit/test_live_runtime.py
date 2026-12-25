@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from mcp.types import CallToolResult, EmbeddedResource, TextContent, TextResourceContents
 from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
@@ -548,3 +549,29 @@ async def test_tool_output_truncation_and_llm_fallback_on_503() -> None:
 
     result = await orchestrator.investigate_with_discovery(event, registry)
     assert result.report.root_cause_summary == "Recovered via fallback model."
+
+
+def test_live_mcp_client_extracts_embedded_text_resources() -> None:
+    """Extracts `EmbeddedResource` (`TextResourceContents`) from GitHub `get_file_contents`."""
+    client = LiveMcpClient(
+        server_name=McpServerName.GITHUB,
+        url="https://api.githubcopilot.com/mcp/",
+    )
+    raw = CallToolResult(
+        content=[
+            TextContent(type="text", text="successfully downloaded text file (SHA: 28591d0)"),
+            EmbeddedResource(
+                type="resource",
+                resource=TextResourceContents(
+                    uri="repo://JaysusM/astro-portfolio/sha/d6c54cb/contents/src/Footer.astro",  # type: ignore[arg-type]
+                    mime_type="text/plain; charset=utf-8",
+                    text="<footer>hello</footer>",
+                ),
+            ),
+        ]
+    )
+
+    normalized = client.normalize_tool_result(raw)
+    assert normalized["content"] == "<footer>hello</footer>"
+    assert "28591d0" in normalized["summary"]
+    assert "src/Footer.astro" in normalized["uri"]
