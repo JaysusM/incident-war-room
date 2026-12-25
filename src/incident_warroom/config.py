@@ -45,7 +45,7 @@ class Settings(BaseSettings):
 
     # LLM configuration (token pricing is computed automatically via genai-prices)
     llm_model: str = "test"
-    llm_max_tool_requests: int = Field(default=12, ge=1)
+    llm_max_tool_requests: int = Field(default=30, ge=1)
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
