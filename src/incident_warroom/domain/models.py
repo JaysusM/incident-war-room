@@ -179,6 +179,8 @@ class ProposedAction(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: NonBlankStr
     status: ApprovalStatus = ApprovalStatus.PENDING
+    result_url: str | None = None
+    error_message: str | None = None
 
 
 class InvestigationReport(BaseModel):

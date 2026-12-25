@@ -3,10 +3,10 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
+from typing import Any, cast
 
 from incident_warroom.domain.errors import ActionNotPermittedError
-from incident_warroom.domain.guards import validate_readonly_sql
+from incident_warroom.domain.guards import validate_pr_paths, validate_readonly_sql
 from incident_warroom.domain.models import (
     ActionRisk,
     ApprovalStatus,
@@ -16,6 +16,7 @@ from incident_warroom.domain.models import (
     ProposedAction,
 )
 from incident_warroom.domain.policy import AccessPolicy
+from incident_warroom.mcp.clients import BaseMcpClient
 from incident_warroom.mcp.errors import McpServerError, McpToolDiscoveryError
 from incident_warroom.mcp.resilience import FailureCutoff, execute_with_resilience
 from incident_warroom.mcp.schemas import (
@@ -261,6 +262,18 @@ class McpRegistry:
                 f"Target MCP server '{target.value}' is not registered.",
             )
 
+        if (
+            target is McpServerName.GITHUB
+            and action.tool_name == "create_pull_request"
+            and isinstance(provider, BaseMcpClient)
+        ):
+            return await self._execute_live_github_pr(
+                provider=provider,
+                target=target,
+                action=action,
+                dispatch_args=dispatch_args,
+            )
+
         result = await execute_with_resilience(
             target.value,
             lambda: provider.execute_tool(action.tool_name, dispatch_args),
@@ -271,6 +284,162 @@ class McpRegistry:
         if not result.ok or result.data is None:
             raise McpServerError(target.value, result.error or "Approved tool execution failed.")
         return result.data
+
+    async def _execute_live_github_pr(
+        self,
+        *,
+        provider: McpProvider,
+        target: McpServerName,
+        action: ProposedAction,
+        dispatch_args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute approved GitHub PR workflow: create bot branch -> push_files -> draft PR."""
+        owner, repo = self._extract_github_owner_repo(dispatch_args)
+        branch = str(dispatch_args["branch"])
+        title = str(dispatch_args.get("title") or action.description)
+        body = str(dispatch_args.get("description") or title)
+
+        raw_changes = dispatch_args.get("file_changes")
+        changes: list[dict[str, str]] = []
+        if isinstance(raw_changes, list):
+            for item in cast(list[object], raw_changes):
+                if isinstance(item, dict):
+                    item_dict = cast(dict[object, Any], item)
+                    path = str(item_dict.get("path") or "").strip()
+                    content = item_dict.get("content")
+                    if path and isinstance(content, str):
+                        changes.append({"path": path, "content": content})
+
+        if not changes:
+            raise McpServerError(
+                target.value,
+                (
+                    "Approved GitHub PR cannot be created without file_changes "
+                    "(path + updated file content) to commit."
+                ),
+            )
+
+        validate_pr_paths(
+            [c["path"] for c in changes],
+            protected_patterns=self.policy.protected_path_patterns,
+        )
+
+        base_branch = str(dispatch_args.get("base") or "").strip()
+        if not base_branch:
+            base_branch = await self._detect_github_base_branch(provider, target, owner, repo)
+
+        branch_res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool(
+                "create_branch",
+                {
+                    "owner": owner,
+                    "repo": repo,
+                    "branch": branch,
+                    "from_branch": base_branch,
+                },
+            ),
+            config=self._config_for(target),
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if not branch_res.ok and "already exists" not in (branch_res.error or "").lower():
+            raise McpServerError(
+                target.value,
+                branch_res.error or f"Failed to create branch '{branch}'.",
+            )
+
+        push_res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool(
+                "push_files",
+                {
+                    "owner": owner,
+                    "repo": repo,
+                    "branch": branch,
+                    "message": title,
+                    "files": changes,
+                },
+            ),
+            config=self._config_for(target),
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if not push_res.ok:
+            raise McpServerError(
+                target.value,
+                push_res.error or f"Failed to commit changes to '{branch}'.",
+            )
+
+        pr_res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool(
+                "create_pull_request",
+                {
+                    "owner": owner,
+                    "repo": repo,
+                    "title": title,
+                    "body": body,
+                    "head": branch,
+                    "base": base_branch,
+                    "draft": True,
+                },
+            ),
+            config=self._config_for(target),
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if not pr_res.ok or pr_res.data is None:
+            raise McpServerError(
+                target.value,
+                pr_res.error or "Failed to open GitHub Pull Request.",
+            )
+        return pr_res.data
+
+    async def _detect_github_base_branch(
+        self,
+        provider: McpProvider,
+        target: McpServerName,
+        owner: str,
+        repo: str,
+    ) -> str:
+        res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool("list_branches", {"owner": owner, "repo": repo}),
+            config=self._config_for(target),
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if res.ok and isinstance(res.data, dict):
+            items = res.data.get("items")
+            if isinstance(items, list):
+                names = [
+                    str(cast(dict[object, Any], item).get("name", ""))
+                    for item in cast(list[object], items)
+                    if isinstance(item, dict)
+                ]
+                for preferred in ("main", "master"):
+                    if preferred in names:
+                        return preferred
+                if names and names[0]:
+                    return names[0]
+        return "main"
+
+    @staticmethod
+    def _extract_github_owner_repo(args: dict[str, Any]) -> tuple[str, str]:
+        owner = str(args.get("owner") or "").strip()
+        repo = str(args.get("repo") or "").strip()
+        if owner and repo:
+            return owner, repo
+        repository = str(args.get("repository") or "").strip().strip("/")
+        if "/" in repository:
+            parts = repository.split("/")
+            if len(parts) >= 2 and parts[-2] and parts[-1]:
+                return parts[-2], parts[-1].removesuffix(".git")
+        raise McpServerError(
+            "github",
+            "Approved GitHub PR is missing repository ('owner/repo').",
+        )
 
     @staticmethod
     def _enforce_branch_safety(action: ProposedAction) -> dict[str, Any]:

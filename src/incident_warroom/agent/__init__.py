@@ -6,6 +6,7 @@ from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
     DraftCitation,
+    DraftFileChange,
     DraftProposedPullRequest,
     TriageResult,
     TriageTelemetry,
@@ -21,6 +22,7 @@ __all__ = [
     "AgentInvestigationDraft",
     "CitationVerifier",
     "DraftCitation",
+    "DraftFileChange",
     "DraftProposedPullRequest",
     "InvestigationRunError",
     "RedactionFilter",

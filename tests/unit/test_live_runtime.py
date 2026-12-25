@@ -1,10 +1,13 @@
 """Offline tests for live-runtime wiring, dynamic agent tool loops, and adapter lifecycle."""
 
 import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
+import mcp
 import pytest
 from mcp.types import CallToolResult, EmbeddedResource, TextContent, TextResourceContents
 from pydantic import SecretStr
@@ -13,6 +16,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.formatting import format_action_status
 from incident_warroom.adapters.memory_adapter import MemoryAdapter
 from incident_warroom.adapters.telegram_adapter import TelegramAdapter
 from incident_warroom.adapters.webhook_adapter import WebhookAdapter
@@ -25,13 +29,17 @@ from incident_warroom.agent.schemas import (
 from incident_warroom.agent.triage import TriageOrchestrator, truncate_tool_output
 from incident_warroom.api.app import build_default_container, create_app
 from incident_warroom.config import RuntimeMode, Settings
+from incident_warroom.domain.errors import ProtectedPathError
 from incident_warroom.domain.models import (
+    ActionRisk,
     ApprovalStatus,
     IncidentEvent,
     IncidentSource,
     McpToolDescriptor,
+    ProposedAction,
+    build_idempotency_key,
 )
-from incident_warroom.mcp.clients import LiveMcpClient, StdioMcpClient
+from incident_warroom.mcp.clients import BaseMcpClient, LiveMcpClient, StdioMcpClient
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpRegistry
 from incident_warroom.mcp.schemas import McpServerName
@@ -575,3 +583,101 @@ def test_live_mcp_client_extracts_embedded_text_resources() -> None:
     assert normalized["content"] == "<footer>hello</footer>"
     assert "28591d0" in normalized["summary"]
     assert "src/Footer.astro" in normalized["uri"]
+
+
+async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_draft_pr() -> None:
+    """Approved live GitHub PR runs create_branch -> push_files -> create_pull_request(draft)."""
+
+    class _FakeLiveGithubClient(BaseMcpClient):
+        def __init__(self) -> None:
+            super().__init__(server_name=McpServerName.GITHUB)
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        @asynccontextmanager
+        async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+            raise NotImplementedError
+            yield  # pragma: no cover
+
+        async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            self.calls.append((tool_name, dict(arguments)))
+            if tool_name == "list_branches":
+                return {"items": [{"name": "main"}]}
+            if tool_name == "create_pull_request":
+                return {"html_url": "https://github.com/JaysusM/astro-portfolio/pull/1"}
+            return {"ok": True}
+
+    gh = _FakeLiveGithubClient()
+    registry = McpRegistry({McpServerName.GITHUB: gh})
+    args: dict[str, Any] = {
+        "repository": "JaysusM/astro-portfolio",
+        "branch": "bot/fix-inc-99",
+        "title": "Fix links.ts",
+        "description": "Trim topic and preserve /p/ embed path.",
+        "files": ["src/utils/links.ts"],
+        "file_changes": [{"path": "src/utils/links.ts", "content": "export const ok = true;\n"}],
+    }
+    action = ProposedAction(
+        action_id="act-gh-live",
+        incident_id="inc-99",
+        tool_name="create_pull_request",
+        target_server="github",
+        risk=ActionRisk.WRITE,
+        description="Fix links.ts",
+        arguments=args,
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-99",
+            target_server="github",
+            tool_name="create_pull_request",
+            arguments=args,
+        ),
+        status=ApprovalStatus.APPROVED,
+    )
+
+    result = await registry.execute_approved_action(action)
+    assert result["html_url"] == "https://github.com/JaysusM/astro-portfolio/pull/1"
+    assert [name for name, _ in gh.calls] == [
+        "list_branches",
+        "create_branch",
+        "push_files",
+        "create_pull_request",
+    ]
+    assert gh.calls[1][1] == {
+        "owner": "JaysusM",
+        "repo": "astro-portfolio",
+        "branch": "bot/fix-inc-99",
+        "from_branch": "main",
+    }
+    assert gh.calls[2][1]["files"] == [
+        {"path": "src/utils/links.ts", "content": "export const ok = true;\n"}
+    ]
+    assert gh.calls[3][1]["draft"] is True
+
+    # Protected path inside `file_changes` is strictly blocked
+    bad_action = action.model_copy(
+        update={
+            "arguments": {
+                **args,
+                "files": [],
+                "file_changes": [{"path": ".github/workflows/ci.yml", "content": "bad"}],
+            }
+        }
+    )
+    with pytest.raises(ProtectedPathError):
+        await registry.execute_approved_action(bad_action)
+
+    # Action status formatting surfaces PR link or error reason
+    done_text = format_action_status(
+        action.model_copy(
+            update={
+                "status": ApprovalStatus.EXECUTED,
+                "result_url": "https://github.com/JaysusM/astro-portfolio/pull/1",
+            }
+        )
+    )
+    assert "PR: https://github.com/JaysusM/astro-portfolio/pull/1" in done_text
+    err_text = format_action_status(
+        action.model_copy(
+            update={"status": ApprovalStatus.FAILED, "error_message": "Branch push rejected"}
+        )
+    )
+    assert "Reason: Branch push rejected" in err_text

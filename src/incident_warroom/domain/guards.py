@@ -120,7 +120,7 @@ def validate_pr_paths(
 def extract_action_paths(arguments: dict[str, Any]) -> list[str]:
     """Extract candidate repository file paths from a proposed VCS write action."""
     extracted: list[str] = []
-    for key in ("files", "file_paths", "changed_files"):
+    for key in ("files", "file_paths", "changed_files", "file_changes"):
         raw = arguments.get(key)
         if isinstance(raw, list):
             for item in cast(list[object], raw):

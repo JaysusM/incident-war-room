@@ -34,15 +34,27 @@ class DraftCitation(BaseModel):
     url: str | None = None
 
 
+class DraftFileChange(BaseModel):
+    """Single file change (relative path + full updated file content) for a proposed PR/MR."""
+
+    model_config = ConfigDict(frozen=True)
+
+    path: str = Field(min_length=1)
+    content: str = Field(min_length=1)
+
+
 class DraftProposedPullRequest(BaseModel):
     """Structured PR/MR proposal emitted by the LLM (never executed directly)."""
 
     model_config = ConfigDict(frozen=True)
 
     target_server: Literal["github", "gitlab"] = "github"
+    repository: str | None = None
+    base_branch: str | None = None
     title: str = Field(min_length=1)
     description: str = Field(min_length=1)
     files: list[str] = Field(default_factory=list)
+    file_changes: list[DraftFileChange] = Field(default_factory=list[DraftFileChange])
     branch: str | None = None
 
 

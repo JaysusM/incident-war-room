@@ -72,11 +72,16 @@ def format_telemetry_footer(telemetry: TriageTelemetry) -> str:
 
 
 def format_action_status(action: ProposedAction) -> str:
-    """Format a human-readable action lifecycle status line."""
-    return (
+    """Format a human-readable action lifecycle status line with PR link or error reason."""
+    base = (
         f"Action {action.action_id} ({action.target_server}:{action.tool_name}) -> "
         f"{action.status.value.upper()}"
     )
+    if action.result_url:
+        return f"{base}\nPR: {action.result_url}"
+    if action.error_message:
+        return f"{base}\nReason: {truncate_text(action.error_message, 400)}"
+    return base
 
 
 def format_report(

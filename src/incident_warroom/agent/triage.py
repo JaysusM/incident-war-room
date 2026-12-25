@@ -59,9 +59,12 @@ _SYSTEM_INSTRUCTIONS = (
     "3-8 targeted tool calls), stop exploring and return your final structured report. Produce "
     "BOTH a plain-English non_technical_summary for stakeholders and a detailed technical_report "
     "for developers. Only cite commit SHAs, file paths, issue IDs, trace IDs, or database views "
-    "that literally appear in the gathered evidence. Never propose changes to CI/CD, container, "
-    "infrastructure, or secret files (.gitlab-ci.yml, .github/workflows/*, Dockerfile*, *.tf, "
-    "k8s/*, .env*)."
+    "that literally appear in the gathered evidence. When proposing a Pull Request in proposed_pr, "
+    "always include repository ('owner/repo'), files (list of relative paths), and file_changes "
+    "(each modified file's relative path and complete updated content) so the PR can be created "
+    "on a bot/fix-* branch after Human-in-the-Loop approval. Never propose changes to CI/CD, "
+    "container, infrastructure, or secret files (.gitlab-ci.yml, .github/workflows/*, "
+    "Dockerfile*, *.tf, k8s/*, .env*)."
 )
 
 
@@ -597,14 +600,28 @@ class TriageOrchestrator:
             if proposal.branch and proposal.branch.startswith(expected_prefix)
             else expected_prefix
         )
+        files = list(
+            dict.fromkeys([*proposal.files, *(change.path for change in proposal.file_changes)])
+        )
         arguments: dict[str, object] = {
             "title": proposal.title,
             "description": proposal.description,
-            "files": list(proposal.files),
+            "files": files,
             "branch": branch,
         }
-        if event.repository:
-            arguments["repository"] = event.repository
+        repository = (
+            proposal.repository.strip()
+            if proposal.repository and proposal.repository.strip()
+            else event.repository
+        )
+        if repository:
+            arguments["repository"] = repository
+        if proposal.base_branch and proposal.base_branch.strip():
+            arguments["base"] = proposal.base_branch.strip()
+        if proposal.file_changes:
+            arguments["file_changes"] = [
+                {"path": change.path, "content": change.content} for change in proposal.file_changes
+            ]
 
         idempotency_key = build_idempotency_key(
             incident_id=event.event_id,
