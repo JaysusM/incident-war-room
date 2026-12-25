@@ -1,6 +1,7 @@
 """Pydantic AI investigation orchestrator, schemas, citation grounding, redaction, and telemetry."""
 
 from incident_warroom.agent.citations import CitationVerifier
+from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
@@ -21,6 +22,7 @@ __all__ = [
     "CitationVerifier",
     "DraftCitation",
     "DraftProposedPullRequest",
+    "InvestigationRunError",
     "RedactionFilter",
     "TelemetryTracker",
     "TriageOrchestrator",

@@ -8,12 +8,13 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from pydantic_ai import Agent, Tool, UsageLimits
+from pydantic_ai import Agent, RunUsage, Tool, UsageLimits
 from pydantic_ai.models import Model
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 
 from incident_warroom.agent.citations import CitationVerifier
+from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
@@ -345,11 +346,24 @@ class TriageOrchestrator:
             initial_context,
             available_tools=discovered.readonly_tools,
         )
-        run_result = await self._agent.run(
-            prompt,
-            toolsets=[toolset],
-            usage_limits=UsageLimits(request_limit=self._max_tool_requests),
-        )
+        run_usage = RunUsage()
+        try:
+            run_result = await self._agent.run(
+                prompt,
+                toolsets=[toolset],
+                usage=run_usage,
+                usage_limits=UsageLimits(request_limit=self._max_tool_requests),
+            )
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            partial_telemetry = self._telemetry.from_run_usage(
+                incident_id=event.event_id,
+                model_name=self._model_name,
+                latency_ms=elapsed_ms,
+                usage=run_usage,
+                mcp_latencies_ms=dict(latency_sink),
+            )
+            raise InvestigationRunError(str(exc), telemetry=partial_telemetry) from exc
         elapsed_ms = (time.perf_counter() - started) * 1000.0
 
         if on_progress is not None:
@@ -388,7 +402,19 @@ class TriageOrchestrator:
         """Produce a grounded, redacted `InvestigationReport` and telemetry record for `event`."""
         started = time.perf_counter()
         prompt = build_investigation_prompt(event, context)
-        run_result = await self._agent.run(prompt)
+        run_usage = RunUsage()
+        try:
+            run_result = await self._agent.run(prompt, usage=run_usage)
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            partial_telemetry = self._telemetry.from_run_usage(
+                incident_id=event.event_id,
+                model_name=self._model_name,
+                latency_ms=elapsed_ms,
+                usage=run_usage,
+                mcp_latencies_ms=dict(context.latencies_ms),
+            )
+            raise InvestigationRunError(str(exc), telemetry=partial_telemetry) from exc
         elapsed_ms = (time.perf_counter() - started) * 1000.0
         return self._finalize_result(
             event=event,

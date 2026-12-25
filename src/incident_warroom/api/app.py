@@ -13,8 +13,10 @@ from fastapi import FastAPI, HTTPException, Request, status
 from incident_warroom import __version__
 from incident_warroom.adapters.base import ChatAdapter
 from incident_warroom.adapters.discord_adapter import DiscordAdapter
+from incident_warroom.adapters.formatting import format_telemetry_footer
 from incident_warroom.adapters.telegram_adapter import TelegramAdapter
 from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.agent.telemetry import TelemetryTracker
 from incident_warroom.agent.triage import TriageOrchestrator
 from incident_warroom.api.schemas import (
@@ -278,10 +280,25 @@ class AppContainer:
                 result = await self.orchestrator.triage(event, context)
                 server_health = dict(context.server_health)
         except Exception as exc:
-            logger.error("[%s] Investigation failed: %s", event.event_id, exc)
+            if isinstance(exc, InvestigationRunError):
+                telem = exc.telemetry
+                footer = format_telemetry_footer(telem)
+                logger.error(
+                    "[%s] Investigation failed after %.0fms (%d in / %d out, $%.4f): %s",
+                    event.event_id,
+                    telem.latency_ms,
+                    telem.input_tokens,
+                    telem.output_tokens,
+                    telem.estimated_cost_usd,
+                    exc,
+                )
+                error_text = f"{exc}\n\n{footer}"
+            else:
+                logger.error("[%s] Investigation failed: %s", event.event_id, exc)
+                error_text = str(exc)
             for adapter, msg_id in progress_messages.items():
                 if isinstance(adapter, (TelegramAdapter, DiscordAdapter)):
-                    await adapter.fail_progress_message(msg_id, str(exc))
+                    await adapter.fail_progress_message(msg_id, error_text)
             if progress_messages:
                 exc.add_note("progress_notified")
             raise
@@ -575,6 +592,14 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=str(exc),
+            ) from exc
+        except InvestigationRunError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail={
+                    "error": str(exc),
+                    "telemetry": exc.telemetry.model_dump(mode="json"),
+                },
             ) from exc
 
     @application.get("/health", response_model=HealthResponse, tags=["system"])

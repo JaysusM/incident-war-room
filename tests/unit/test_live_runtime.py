@@ -14,6 +14,7 @@ from incident_warroom.adapters.discord_adapter import DiscordAdapter
 from incident_warroom.adapters.memory_adapter import MemoryAdapter
 from incident_warroom.adapters.telegram_adapter import TelegramAdapter
 from incident_warroom.adapters.webhook_adapter import WebhookAdapter
+from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.agent.schemas import (
     AgentInvestigationDraft,
     DraftCitation,
@@ -402,3 +403,75 @@ async def test_telegram_in_place_progress_edits_and_replaces_with_final_report(
     assert fake_bot.edits[-1]["message_id"] == 701
     assert "Non-Technical Summary:" in fake_bot.edits[-1]["text"]
     assert fake_bot.edits[-1]["reply_markup"] is not None
+
+
+async def test_failed_investigation_preserves_partial_tokens_and_cost_in_chat_and_error(
+    tmp_path: Path,
+) -> None:
+    """Mid-run failure (e.g. request_limit) still reports consumed tokens and USD cost."""
+
+    class _FakeSent:
+        def __init__(self, message_id: int) -> None:
+            self.message_id = message_id
+
+    class _FakeBot:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []
+            self.edits: list[dict[str, Any]] = []
+
+        async def send_message(self, **kwargs: Any) -> _FakeSent:
+            self.sent.append(kwargs)
+            return _FakeSent(message_id=800 + len(self.sent))
+
+        async def edit_message_text(self, **kwargs: Any) -> None:
+            self.edits.append(kwargs)
+
+    github = OfflineFakeMcpServer(
+        McpServerName.GITHUB,
+        tools=[
+            McpToolDescriptor(
+                server="github",
+                name="get_file",
+                description="Read a file",
+                input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+                read_only_hint=True,
+            )
+        ],
+        fixture_data={"tools": {"get_file": {"content": "hello"}}},
+    )
+    registry = McpRegistry({McpServerName.GITHUB: github})
+
+    def _looping_model(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart("github__get_file", {"path": "README.md"})])
+
+    fake_bot = _FakeBot()
+    settings = Settings(
+        warroom_mode=RuntimeMode.LIVE,
+        database_path=tmp_path / "fail_cost.db",
+        authorized_approvers="telegram:1",
+        llm_model="openai:gpt-4o",
+    )
+    container = build_default_container(settings)
+    container.registry = registry
+    container.orchestrator = TriageOrchestrator(
+        model=FunctionModel(_looping_model, model_name="openai:gpt-4o"),
+        max_tool_requests=2,
+    )
+    telegram = TelegramAdapter(bot_token="123:stub", chat_id=1, bot=fake_bot)
+    container.adapters.append(telegram)
+    container.bind_adapter_handlers()
+
+    with pytest.raises(InvestigationRunError) as exc_info:
+        await telegram.handle_inbound_message(
+            message_id="m-fail",
+            chat_id="1",
+            user_id=1,
+            text="Check README in org/repo",
+        )
+
+    telem = exc_info.value.telemetry
+    assert telem.input_tokens > 0
+    assert telem.output_tokens > 0
+    assert telem.estimated_cost_usd > 0.0
+    assert "Tokens:" in fake_bot.edits[-1]["text"]
+    assert "Est. cost: $" in fake_bot.edits[-1]["text"]
