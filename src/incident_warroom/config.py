@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     github_token: SecretStr | None = None
     github_mcp_url: str | None = None
     github_mcp_command: str | None = None
+    github_mcp_toolsets: str | None = "repos,pull_requests"
     gitlab_token: SecretStr | None = None
     gitlab_mcp_url: str | None = None
     gitlab_mcp_command: str | None = None
@@ -89,7 +90,12 @@ class Settings(BaseSettings):
     telegram_chat_id: int | None = None
     webhook_adapter_outbound_url: str | None = None
 
-    @field_validator("discord_channel_id", "telegram_chat_id", mode="before")
+    @field_validator(
+        "discord_channel_id",
+        "telegram_chat_id",
+        "github_mcp_toolsets",
+        mode="before",
+    )
     @classmethod
     def _empty_str_to_none(cls, value: object) -> object:
         """Treat blank `.env` values (e.g. `DISCORD_CHANNEL_ID=`) as `None`."""

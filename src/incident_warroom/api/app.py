@@ -370,20 +370,41 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
     sentry_token = _secret_value(settings.sentry_auth_token)
     linear_key = _secret_value(settings.linear_api_key)
 
-    live_specs: list[tuple[McpServerName, str | None, str | None, str | None, dict[str, str]]] = [
+    github_toolsets = (
+        settings.github_mcp_toolsets.strip()
+        if settings.github_mcp_toolsets
+        and settings.github_mcp_toolsets.strip().lower() not in {"", "all"}
+        else None
+    )
+    github_headers = {"X-MCP-Toolsets": github_toolsets} if github_toolsets else {}
+
+    live_specs: list[
+        tuple[
+            McpServerName,
+            str | None,
+            str | None,
+            str | None,
+            dict[str, str],
+            dict[str, str],
+        ]
+    ] = [
         (
             McpServerName.GITHUB,
             settings.github_mcp_url,
             settings.github_mcp_command,
             github_token,
-            (
-                {
-                    "GITHUB_PERSONAL_ACCESS_TOKEN": github_token,
-                    "GITHUB_TOKEN": github_token,
-                }
-                if github_token
-                else {}
-            ),
+            {
+                **(
+                    {
+                        "GITHUB_PERSONAL_ACCESS_TOKEN": github_token,
+                        "GITHUB_TOKEN": github_token,
+                    }
+                    if github_token
+                    else {}
+                ),
+                **({"GITHUB_TOOLSETS": github_toolsets} if github_toolsets else {}),
+            },
+            github_headers,
         ),
         (
             McpServerName.GITLAB,
@@ -398,12 +419,14 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
                 if gitlab_token
                 else {}
             ),
+            {},
         ),
         (
             McpServerName.SERVER_LOGS,
             settings.server_logs_mcp_url,
             settings.server_logs_mcp_command,
             None,
+            {},
             {},
         ),
         (
@@ -415,6 +438,7 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
                 **({"SENTRY_AUTH_TOKEN": sentry_token} if sentry_token else {}),
                 **({"SENTRY_ORG": settings.sentry_org} if settings.sentry_org else {}),
             },
+            {},
         ),
         (
             McpServerName.LINEAR,
@@ -422,6 +446,7 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
             settings.linear_mcp_command,
             linear_key,
             {"LINEAR_API_KEY": linear_key} if linear_key else {},
+            {},
         ),
         (
             McpServerName.DATABASE,
@@ -429,16 +454,18 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
             settings.database_mcp_command,
             None,
             {},
+            {},
         ),
     ]
 
     providers: dict[McpServerName, McpProvider] = {}
-    for server_name, url, command, token, child_env in live_specs:
+    for server_name, url, command, token, child_env, extra_headers in live_specs:
         if url and url.strip():
             providers[server_name] = LiveMcpClient(
                 server_name=server_name,
                 url=url.strip(),
                 bearer_token=token,
+                extra_headers=extra_headers,
                 read_timeout_seconds=settings.mcp_timeout_seconds,
                 policy=policy,
             )
@@ -455,6 +482,7 @@ def _build_providers(settings: Settings, policy: AccessPolicy) -> dict[McpServer
                 server_name=server_name,
                 url=OFFICIAL_MCP_URLS[server_name],
                 bearer_token=token,
+                extra_headers=extra_headers,
                 read_timeout_seconds=settings.mcp_timeout_seconds,
                 policy=policy,
             )

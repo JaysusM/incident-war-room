@@ -298,6 +298,7 @@ def test_live_providers_default_to_official_mcp_urls_and_allow_self_hosted_overr
 
     assert isinstance(github, LiveMcpClient)
     assert github.url == "https://api.githubcopilot.com/mcp/"
+    assert github.extra_headers == {"X-MCP-Toolsets": "repos,pull_requests"}
     assert isinstance(gitlab, LiveMcpClient)
     assert gitlab.url == "https://gitlab.internal.corp/api/v4/mcp"
     assert isinstance(sentry, LiveMcpClient)
@@ -306,6 +307,20 @@ def test_live_providers_default_to_official_mcp_urls_and_allow_self_hosted_overr
     assert linear.url == "https://mcp.linear.app/mcp/readonly"
     assert McpServerName.DATABASE not in providers
     assert McpServerName.SERVER_LOGS not in providers
+
+    # Setting GITHUB_MCP_TOOLSETS="all" disables scoping header cleanly
+    unscoped = build_default_container(
+        Settings(
+            warroom_mode=RuntimeMode.LIVE,
+            database_path=tmp_path / "unscoped.db",
+            llm_model="test",
+            github_token=SecretStr("ghp_default"),
+            github_mcp_toolsets="all",
+        )
+    )
+    unscoped_gh = unscoped.registry._providers[McpServerName.GITHUB]  # pyright: ignore[reportPrivateUsage]
+    assert isinstance(unscoped_gh, LiveMcpClient)
+    assert unscoped_gh.extra_headers == {}
 
 
 async def test_fastapi_lifespan_starts_stops_adapters_and_updates_tracked_messages(

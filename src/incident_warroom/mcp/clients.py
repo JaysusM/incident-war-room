@@ -185,6 +185,7 @@ class LiveMcpClient(BaseMcpClient):
         server_name: McpServerName,
         url: str,
         bearer_token: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
         context_tool_name: str | None = None,
         read_timeout_seconds: float = 5.0,
         policy: AccessPolicy | None = None,
@@ -197,11 +198,13 @@ class LiveMcpClient(BaseMcpClient):
         )
         self.url = url
         self._bearer_token = bearer_token
+        self.extra_headers: dict[str, str] = dict(extra_headers or {})
 
     def _headers(self) -> dict[str, str]:
+        headers = dict(self.extra_headers)
         if self._bearer_token:
-            return {"Authorization": f"Bearer {self._bearer_token}"}
-        return {}
+            headers["Authorization"] = f"Bearer {self._bearer_token}"
+        return headers
 
     @asynccontextmanager
     async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
