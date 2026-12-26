@@ -2,6 +2,18 @@
 
 An internal, self-hosted ChatOps bug-investigation engine built in Python 3.12+. Drop a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and gates **Draft Pull Request / Merge Request** creation behind **Human-in-the-Loop** approval.
 
+### End-to-End Triage, RBAC Gate & Immutable Audit Log
+
+![Incident Warroom web sandbox UI showing live triage, Stakeholder & Technical reports, Human-in-the-Loop Draft PR approval, immutable SQLite audit log, and PostgreSQL RBAC views](docs/assets/demo.gif)
+
+*Real live execution in the local Docker Compose sandbox ([demo/README.md](demo/README.md)): read-only MCP triage across repo, server logs, and PostgreSQL views -> Stakeholder Summary & Technical Report -> Human-in-the-Loop Draft PR approval (`bot/fix-*`) -> immutable SQLite `audit_log` & `warroom_readonly` DB RBAC explorer.*
+
+### 25-Case Offline Evaluation Scorecard
+
+![25-case offline evaluation suite and safety scorecard](docs/assets/eval-scorecard.png)
+
+*Real `uv run pytest tests/evals/test_eval_harness.py::test_eval_scorecard_meets_all_release_thresholds -s` output showing all 5 evaluation categories (25/25 cases), 0 unapproved/DB writes, 0 protected-path or secret/PII leaks, and 100% citation grounding (60/60) and degradation reporting accuracy (25/25).*
+
 ## Key Capabilities
 
 - **Strictly Read-Only Triage:** Dynamic MCP tool discovery filters out all write/destructive tools server-side; database PII isolation is enforced at the DB/MCP RBAC layer (curated PII-free views) plus a client-side `validate_readonly_sql` guard.
