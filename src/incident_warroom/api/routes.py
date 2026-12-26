@@ -11,7 +11,7 @@ from pydantic import SecretStr, ValidationError
 
 from incident_warroom import __version__
 from incident_warroom.agent.errors import InvestigationRunError
-from incident_warroom.api.container import AppContainer
+from incident_warroom.api.container import AppContainer, inbound_message_to_event
 from incident_warroom.api.schemas import (
     ActionDecisionRequest,
     ChatWebhookRequest,
@@ -198,17 +198,11 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
                 status_code=status.HTTP_200_OK,
                 content={"status": "needs_repository", "message": prompt},
             )
-        resolved_event = event.model_copy(
-            update={
-                "event_id": f"chat-{message.platform}-{resolved_message.message_id}",
-                "title": (
-                    resolved_message.text.strip().splitlines()[0][:120]
-                    if resolved_message.text.strip()
-                    else event.title
-                ),
-                "summary": resolved_message.text,
-                "repository": resolved_message.repository,
-            }
+        resolved_event = inbound_message_to_event(
+            resolved_message,
+            event_id_prefix="chat-",
+            service=event.service,
+            requested_by=event.requested_by,
         )
         return await _run_or_503(resolved_event)
 

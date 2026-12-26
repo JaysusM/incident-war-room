@@ -265,15 +265,27 @@ class RepoGraphLoader:
         graph_path: str = "repo-graph.json",
         cache_ttl_seconds: float = 300.0,
         max_prompt_chars: int = 4_000,
+        max_cache_entries: int = 128,
         clock: Callable[[], float] = time.monotonic,
         redactor: RedactionFilter | None = None,
     ) -> None:
         self._graph_path = graph_path.strip() or "repo-graph.json"
         self._cache_ttl_seconds = max(0.0, cache_ttl_seconds)
         self._max_prompt_chars = max_prompt_chars
+        self._max_cache_entries = max(1, max_cache_entries)
         self._clock = clock
         self._redactor = redactor or RedactionFilter()
         self._cache: dict[tuple[str, str, str], tuple[float, str]] = {}
+
+    def _prune_cache(self, now: float) -> None:
+        expired = [
+            key for key, (ts, _) in self._cache.items() if (now - ts) > self._cache_ttl_seconds
+        ]
+        for key in expired:
+            del self._cache[key]
+        while len(self._cache) >= self._max_cache_entries:
+            oldest_key = next(iter(self._cache))
+            del self._cache[oldest_key]
 
     async def load_prompt_map(
         self,
@@ -322,6 +334,7 @@ class RepoGraphLoader:
                 return None
             raw_content = extracted
             if self._cache_ttl_seconds > 0.0:
+                self._prune_cache(now)
                 self._cache[cache_key] = (now, raw_content)
 
         formatted = format_repo_graph_for_prompt(

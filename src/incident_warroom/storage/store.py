@@ -46,6 +46,25 @@ class ApprovalStore(Protocol):
         """Return audit entries for an incident ordered chronologically."""
         ...
 
+    async def list_actions(
+        self,
+        *,
+        incident_id: str | None = None,
+        status: ApprovalStatus | None = None,
+        limit: int = 50,
+    ) -> list[ProposedAction]:
+        """List recent proposed actions, optionally filtered by incident or status."""
+        ...
+
+    async def list_recent_audit(
+        self,
+        *,
+        incident_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AuditEntry]:
+        """List recent immutable audit entries newest-first."""
+        ...
+
 
 class SqliteApprovalStore:
     """Thin facade composing `SqliteDatabase`, `SqliteActionStore`, and `SqliteAuditStore`."""
@@ -102,10 +121,15 @@ class SqliteApprovalStore:
         self,
         *,
         incident_id: str | None = None,
+        status: ApprovalStatus | None = None,
         limit: int = 50,
     ) -> list[ProposedAction]:
-        """List recent proposed actions, optionally filtered by `incident_id`."""
-        return await self.actions.list_recent(incident_id=incident_id, limit=limit)
+        """List recent proposed actions, optionally filtered by `incident_id` or `status`."""
+        return await self.actions.list_recent(
+            incident_id=incident_id,
+            status=status,
+            limit=limit,
+        )
 
     async def list_recent_audit(
         self,

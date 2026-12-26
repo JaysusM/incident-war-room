@@ -117,13 +117,16 @@ class SqliteActionStore:
         self,
         *,
         incident_id: str | None = None,
+        status: ApprovalStatus | None = None,
         limit: int = 50,
     ) -> list[ProposedAction]:
-        """List recent proposed actions ordered newest-first, optionally filtered by incident."""
+        """List recent proposed actions ordered newest-first, optionally filtered."""
         bounded = max(1, min(limit, 200))
         stmt = select(proposed_actions)
         if incident_id is not None and incident_id.strip():
             stmt = stmt.where(proposed_actions.c.incident_id == incident_id.strip())
+        if status is not None:
+            stmt = stmt.where(proposed_actions.c.status == status.value)
         stmt = stmt.order_by(proposed_actions.c.updated_at.desc()).limit(bounded)
         async with self._db.connection() as conn:
             rows = await (await self._db.execute(conn, stmt)).fetchall()

@@ -1,5 +1,6 @@
 """Runtime dependency container coordinating investigations, approvals, and ChatOps."""
 
+import asyncio
 import logging
 import re
 import time
@@ -19,6 +20,7 @@ from incident_warroom.config import RuntimeMode, Settings
 from incident_warroom.domain.approval_service import ApprovalGateService
 from incident_warroom.domain.models import (
     ApprovalCallback,
+    ApprovalStatus,
     InboundMessage,
     IncidentEvent,
     IncidentSource,
@@ -214,21 +216,44 @@ def _is_repository_reply(text: str, repo: str) -> bool:
     return len(remaining_words) <= 3
 
 
-def _inbound_message_to_event(message: InboundMessage) -> IncidentEvent:
-    first_line = message.text.splitlines()[0].strip() if message.text.splitlines() else message.text
-    title = (first_line or "Reported incident")[:160]
+def inbound_message_to_event(
+    message: InboundMessage,
+    *,
+    event_id_prefix: str = "",
+    service: str | None = None,
+    requested_by: str | None = None,
+) -> IncidentEvent:
+    """Convert a normalized `InboundMessage` into an `IncidentEvent`."""
+    lines = [line.strip() for line in message.text.splitlines() if line.strip()]
+    title = (lines[0] if lines else "Reported incident")[:160]
+    event_id = (
+        f"{event_id_prefix}{message.platform}-{message.message_id}"
+        if event_id_prefix
+        else f"{message.platform}-{message.message_id}"
+    )
+    resolved_service = (
+        service.strip()
+        if service and service.strip()
+        else (message.repository or "unspecified-service")
+    )
     return IncidentEvent(
-        event_id=f"{message.platform}-{message.message_id}",
+        event_id=event_id,
         source=IncidentSource.CHAT,
         title=title,
         summary=message.text,
-        service=message.repository or "unspecified-service",
+        service=resolved_service,
         repository=message.repository,
         channel_id=message.channel_id,
-        requested_by=message.sender,
+        requested_by=requested_by if requested_by is not None else message.sender,
         raw_payload=message.model_dump(mode="json"),
         received_at=message.received_at,
     )
+
+
+_TERMINAL_APPROVAL_STATUSES: Final[frozenset[ApprovalStatus]] = frozenset(
+    {ApprovalStatus.DISMISSED, ApprovalStatus.EXECUTED, ApprovalStatus.FAILED}
+)
+_MAX_TRACKED_ENTRIES: Final[int] = 1_000
 
 
 @dataclass
@@ -245,6 +270,7 @@ class AppContainer:
     pending_repo_ttl_seconds: float = 900.0
     clock: Callable[[], float] = time.monotonic
     _initialized: bool = field(default=False, init=False, repr=False)
+    _init_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
     _pending_messages: dict[tuple[str, str, str], tuple[float, InboundMessage]] = field(
         default_factory=dict[tuple[str, str, str], tuple[float, InboundMessage]],
         init=False,
@@ -288,13 +314,26 @@ class AppContainer:
 
     async def ensure_initialized(self) -> None:
         """Idempotently initialize SQLite storage via Alembic migrations."""
-        if not self._initialized:
-            await self.store.initialize()
-            self._initialized = True
+        if self._initialized:
+            return
+        async with self._init_lock:
+            if not self._initialized:
+                await self.store.initialize()
+                self._initialized = True
 
     async def startup(self) -> None:
-        """Initialize persistence and start the configured ChatOps adapter."""
+        """Initialize persistence, check for stale approved actions, and start adapter."""
         await self.ensure_initialized()
+        stale_approved = await self.store.list_actions(
+            status=ApprovalStatus.APPROVED,
+            limit=50,
+        )
+        if stale_approved:
+            logger.warning(
+                "Detected %d action(s) left in APPROVED state from a prior run: %s",
+                len(stale_approved),
+                ", ".join(a.action_id for a in stale_approved),
+            )
         self.bind_adapter_handlers()
         if self.adapter is not None:
             await self.adapter.start()
@@ -307,10 +346,23 @@ class AppContainer:
         )
 
     async def shutdown(self) -> None:
-        """Gracefully stop the configured ChatOps adapter."""
+        """Gracefully stop the ChatOps adapter and close MCP client transports."""
         if self.adapter is not None:
             await self.adapter.stop()
+        await self.registry.close()
         logger.info("Incident Warroom stopped.")
+
+    def _sweep_pending_messages(self, now: float) -> None:
+        expired = [
+            key
+            for key, (saved_at, _) in self._pending_messages.items()
+            if (now - saved_at) > self.pending_repo_ttl_seconds
+        ]
+        for key in expired:
+            del self._pending_messages[key]
+        while len(self._pending_messages) >= _MAX_TRACKED_ENTRIES:
+            oldest = next(iter(self._pending_messages))
+            del self._pending_messages[oldest]
 
     def resolve_message_repository(
         self,
@@ -330,6 +382,7 @@ class AppContainer:
         repo = (message.repository or "").strip() or extract_repository_from_text(message.text)
 
         if not repo:
+            self._sweep_pending_messages(now)
             self._pending_messages[key] = (now, message)
             logger.info(
                 "[%s-%s] Missing repository name; saved message and waiting for user reply",
@@ -374,7 +427,7 @@ class AppContainer:
             if source_adapter is not None and prompt is not None:
                 await source_adapter.post_notice(prompt)
             return None
-        event = _inbound_message_to_event(resolved)
+        event = inbound_message_to_event(resolved)
         response = await self.run_investigation(event, target_adapter=source_adapter)
         return response.report
 
@@ -399,7 +452,11 @@ class AppContainer:
             resolved.action_id,
             resolved.status.value,
         )
-        tracked = self._action_messages.get(resolved.action_id)
+        tracked = (
+            self._action_messages.pop(resolved.action_id, None)
+            if resolved.status in _TERMINAL_APPROVAL_STATUSES
+            else self._action_messages.get(resolved.action_id)
+        )
         if tracked is not None:
             adapter, message_id = tracked
             if adapter is not skip_adapter:
@@ -483,10 +540,13 @@ class AppContainer:
                 exc.add_note("progress_notified")
             raise
 
-        pending_ids: list[str] = []
+        persisted_actions: list[ProposedAction] = []
         for action in result.report.proposed_actions:
             persisted = await self.approval_gate.propose_action(action)
-            pending_ids.append(persisted.action_id)
+            persisted_actions.append(persisted)
+
+        pending_ids = [action.action_id for action in persisted_actions]
+        published_report = result.report.model_copy(update={"proposed_actions": persisted_actions})
 
         logger.info(
             "[%s] 100%% - Completed in %.0fms (%d in / %d out, $%.4f, %d proposed action(s))",
@@ -501,23 +561,27 @@ class AppContainer:
         if active_adapter is not None:
             if isinstance(active_adapter, (TelegramAdapter, DiscordAdapter)):
                 message_id = await active_adapter.post_report(
-                    result.report,
+                    published_report,
                     server_health=server_health,
                     telemetry=result.telemetry,
                     replace_message_id=progress_message_id,
                 )
             else:
                 message_id = await active_adapter.post_report(
-                    result.report,
+                    published_report,
                     server_health=server_health,
                     telemetry=result.telemetry,
                 )
-            for action_id in pending_ids:
-                self._action_messages[action_id] = (active_adapter, message_id)
+            for persisted in persisted_actions:
+                if persisted.status is ApprovalStatus.PENDING:
+                    while len(self._action_messages) >= _MAX_TRACKED_ENTRIES:
+                        oldest_id = next(iter(self._action_messages))
+                        del self._action_messages[oldest_id]
+                    self._action_messages[persisted.action_id] = (active_adapter, message_id)
 
         return InvestigationResponse(
             incident_id=event.event_id,
-            report=result.report,
+            report=published_report,
             server_health=server_health,
             pending_action_ids=pending_ids,
             telemetry=result.telemetry,

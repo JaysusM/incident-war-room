@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
@@ -11,6 +12,9 @@ from incident_warroom.api.container import AppContainer
 from incident_warroom.api.routes import build_api_router
 from incident_warroom.api.wiring import build_default_container
 from incident_warroom.config import Settings, get_settings
+
+if TYPE_CHECKING:
+    app: FastAPI
 
 __all__ = [
     "AppContainer",
@@ -69,4 +73,14 @@ def create_app(
     return application
 
 
-app = create_app()
+_default_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> FastAPI:
+    """Lazily instantiate the default ASGI `app` to avoid import-time side effects."""
+    global _default_app
+    if name == "app":
+        if _default_app is None:
+            _default_app = create_app()
+        return _default_app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

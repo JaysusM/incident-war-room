@@ -46,3 +46,13 @@ async def test_health_endpoint_returns_ok() -> None:
         "version": incident_warroom.__version__,
         "mode": "offline",
     }
+
+
+def test_lazy_asgi_app_attribute_is_backwards_compatible() -> None:
+    """Accessing `incident_warroom.api.app.app` lazily constructs a FastAPI instance."""
+    import importlib
+
+    from fastapi import FastAPI
+
+    app_module = importlib.import_module("incident_warroom.api.app")
+    assert isinstance(app_module.app, FastAPI)

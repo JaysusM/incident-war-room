@@ -285,3 +285,32 @@ async def test_entity_repositories_work_independently(tmp_path: Path) -> None:
 
     entries = await audit_repo.list_by_incident("inc-e1")
     assert [entry.event_type for entry in entries] == ["action_enqueued"]
+
+
+async def test_list_actions_status_filter_and_migrations_dir_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`list_actions(status=...)` filters accurately and `WARROOM_MIGRATIONS_DIR` overrides path."""
+    from incident_warroom.storage.migrator import resolve_migrations_dir
+
+    custom_dir = tmp_path / "custom_migrations"
+    monkeypatch.setenv("WARROOM_MIGRATIONS_DIR", str(custom_dir))
+    assert resolve_migrations_dir() == custom_dir
+    monkeypatch.delenv("WARROOM_MIGRATIONS_DIR")
+
+    store = SqliteApprovalStore(tmp_path / "status_filter.db")
+    await store.initialize()
+    pending = await store.enqueue_action(_make_action(action_id="act-p", sha="aaa"))
+    approved = await store.enqueue_action(_make_action(action_id="act-a", sha="bbb"))
+    await store.transition_action(
+        approved.action_id,
+        expected_status=ApprovalStatus.PENDING,
+        new_status=ApprovalStatus.APPROVED,
+        actor="discord:lead",
+    )
+
+    only_approved = await store.list_actions(status=ApprovalStatus.APPROVED)
+    assert [a.action_id for a in only_approved] == [approved.action_id]
+    only_pending = await store.list_actions(status=ApprovalStatus.PENDING)
+    assert [a.action_id for a in only_pending] == [pending.action_id]

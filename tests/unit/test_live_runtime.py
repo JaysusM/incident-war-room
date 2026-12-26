@@ -878,6 +878,170 @@ async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_dra
     assert "Reason: Branch push rejected" in err_text
 
 
+async def test_live_gitlab_mr_workflow_creates_branch_pushes_files_and_opens_draft_mr() -> None:
+    """Approved live GitLab MR runs create_branch -> push_files -> create_merge_request(Draft)."""
+
+    class _FakeLiveGitlabClient(BaseMcpClient):
+        def __init__(self) -> None:
+            super().__init__(server_name=McpServerName.GITLAB)
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        @asynccontextmanager
+        async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+            raise NotImplementedError
+            yield  # pragma: no cover
+
+        async def execute_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            self.calls.append((tool_name, dict(arguments)))
+            if tool_name == "create_merge_request":
+                return {"web_url": "https://gitlab.com/acme/checkout/-/merge_requests/12"}
+            return {"ok": True}
+
+    gl = _FakeLiveGitlabClient()
+    registry = McpRegistry({McpServerName.GITLAB: gl})
+    args: dict[str, Any] = {
+        "repository": "acme/checkout",
+        "branch": "bot/fix-inc-gl-1",
+        "title": "Guard null promo payload",
+        "description": "Prevents 500 on fixed_amount discounts.",
+        "files": ["src/pricing.py"],
+        "file_changes": [{"path": "src/pricing.py", "content": "def price(): return 0\n"}],
+    }
+    action = ProposedAction(
+        action_id="act-gl-live",
+        incident_id="inc-gl-1",
+        tool_name="create_merge_request",
+        target_server="gitlab",
+        risk=ActionRisk.WRITE,
+        description="Guard null promo payload",
+        arguments=args,
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-gl-1",
+            target_server="gitlab",
+            tool_name="create_merge_request",
+            arguments=args,
+        ),
+        status=ApprovalStatus.APPROVED,
+    )
+
+    result = await registry.execute_approved_action(action)
+    assert result["web_url"] == "https://gitlab.com/acme/checkout/-/merge_requests/12"
+    assert [name for name, _ in gl.calls] == [
+        "create_branch",
+        "push_files",
+        "create_merge_request",
+    ]
+    assert gl.calls[0][1] == {
+        "project_id": "acme/checkout",
+        "branch": "bot/fix-inc-gl-1",
+        "ref": "main",
+    }
+    assert gl.calls[1][1]["files"] == [
+        {"file_path": "src/pricing.py", "content": "def price(): return 0\n"}
+    ]
+    assert gl.calls[2][1]["title"] == "Draft: Guard null promo payload"
+
+
+async def test_approved_write_action_does_not_retry_on_transient_error() -> None:
+    """Non-idempotent approved write actions execute at most once (`max_retries=0`)."""
+    from incident_warroom.mcp.schemas import FaultInjectionRule, FaultMode, ResilienceConfig
+
+    flaky_github = OfflineFakeMcpServer(
+        McpServerName.GITHUB,
+        fault_rule=FaultInjectionRule(
+            server=McpServerName.GITHUB,
+            mode=FaultMode.SERVER_ERROR_500,
+            fail_times=1,
+        ),
+    )
+    registry = McpRegistry(
+        {McpServerName.GITHUB: flaky_github},
+        resilience_config=ResilienceConfig(max_retries=3, base_backoff_seconds=0.0),
+    )
+    action = ProposedAction(
+        action_id="act-no-retry",
+        incident_id="inc-nr",
+        tool_name="create_pull_request",
+        target_server="github",
+        risk=ActionRisk.WRITE,
+        description="Open PR once",
+        arguments={"files": ["src/app.py"], "branch": "bot/fix-inc-nr"},
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-nr",
+            target_server="github",
+            tool_name="create_pull_request",
+            arguments={"files": ["src/app.py"], "branch": "bot/fix-inc-nr"},
+        ),
+        status=ApprovalStatus.APPROVED,
+    )
+
+    with pytest.raises(McpServerError):
+        await registry.execute_approved_action(action)
+    assert flaky_github.tool_calls == []
+
+
+async def test_live_mcp_client_reuses_http_client_and_closes_cleanly() -> None:
+    """`LiveMcpClient` reuses its `httpx2.AsyncClient` pool and closes it via `registry.close()`."""
+    client = LiveMcpClient(
+        server_name=McpServerName.GITHUB,
+        url="https://api.githubcopilot.com/mcp/",
+        bearer_token="tok-test",
+    )
+    first_http = client._get_http_client()  # pyright: ignore[reportPrivateUsage]
+    second_http = client._get_http_client()  # pyright: ignore[reportPrivateUsage]
+    assert first_http is second_http
+    assert not first_http.is_closed
+
+    registry = McpRegistry({McpServerName.GITHUB: client})
+    await registry.close()
+    assert first_http.is_closed
+
+
+async def test_run_investigation_syncs_deduped_action_status_and_prunes_tracked_messages(
+    tmp_path: Path,
+) -> None:
+    """Deduplicated reruns reflect persisted status, and terminal callbacks prune message map."""
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "sync_prune.db",
+        authorized_approvers="memory:lead",
+    )
+    container = build_default_container(settings)
+    memory = MemoryAdapter()
+    container.adapter = memory
+
+    event = IncidentEvent(
+        event_id="inc-sync-1",
+        source=IncidentSource.CHAT,
+        title="Checkout fails",
+        summary="Promo bug in acme/checkout",
+        service="checkout",
+        repository="acme/checkout",
+    )
+    first = await container.run_investigation(event, target_adapter=memory)
+    action_id = first.pending_action_ids[0]
+    assert action_id in container._action_messages  # pyright: ignore[reportPrivateUsage]
+
+    from incident_warroom.domain.models import ApprovalCallback
+
+    resolved = await container.handle_approval_callback(
+        ApprovalCallback(
+            action_id=action_id,
+            actor="memory:lead",
+            decision="approve",
+            platform="memory",
+            callback_id="cb-sync-1",
+        )
+    )
+    assert resolved.status is ApprovalStatus.EXECUTED
+    assert action_id not in container._action_messages  # pyright: ignore[reportPrivateUsage]
+
+    # Rerunning the exact same incident deduplicates and surfaces the persisted EXECUTED status.
+    second = await container.run_investigation(event, target_adapter=memory)
+    assert second.report.proposed_actions[0].status is ApprovalStatus.EXECUTED
+    assert action_id not in container._action_messages  # pyright: ignore[reportPrivateUsage]
+
+
 def test_extract_repository_from_text_handles_slugs_urls_and_ignores_paths() -> None:
     """Extracts `owner/repo` cleanly while ignoring source file paths and acronyms."""
     assert extract_repository_from_text("acme/checkout-service") == "acme/checkout-service"

@@ -1,11 +1,12 @@
 """Live MCP SDK v2 client adapters implementing `McpProvider` over HTTP or stdio."""
 
+import contextvars
 import json
 import os
 import shlex
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import Any, cast
 
 import httpx2
@@ -48,6 +49,15 @@ class BaseMcpClient(ABC):
     @abstractmethod
     def _open_session(self) -> AbstractAsyncContextManager[mcp.ClientSession]:
         """Open and initialize an MCP `ClientSession` over the concrete transport."""
+
+    @asynccontextmanager
+    async def session_scope(self) -> AsyncGenerator[None]:
+        """Optional task-bound scope allowing implementations to reuse an active session."""
+        yield
+
+    async def close(self) -> None:
+        """Close any long-lived client transport resources cleanly."""
+        return None
 
     async def list_tools(self) -> list[McpToolDescriptor]:
         """Discover advertised tools and annotations from the MCP server."""
@@ -249,6 +259,7 @@ class LiveMcpClient(BaseMcpClient):
         self.url = url
         self._bearer_token = bearer_token
         self.extra_headers: dict[str, str] = dict(extra_headers or {})
+        self._http_client: httpx2.AsyncClient | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = dict(self.extra_headers)
@@ -256,10 +267,22 @@ class LiveMcpClient(BaseMcpClient):
             headers["Authorization"] = f"Bearer {self._bearer_token}"
         return headers
 
+    def _get_http_client(self) -> httpx2.AsyncClient:
+        """Return a lazily initialized, reusable `httpx2.AsyncClient` for HTTP pooling."""
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx2.AsyncClient(headers=self._headers())
+        return self._http_client
+
+    async def close(self) -> None:
+        """Close the shared `httpx2.AsyncClient` connection pool cleanly."""
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+        self._http_client = None
+
     @asynccontextmanager
     async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
+        http_client = self._get_http_client()
         async with (
-            httpx2.AsyncClient(headers=self._headers()) as http_client,
             streamable_http_client(self.url, http_client=http_client) as (
                 read_stream,
                 write_stream,
@@ -297,6 +320,10 @@ class StdioMcpClient(BaseMcpClient):
         self.command = command
         self.args = list(args or [])
         self._extra_env = dict(env or {})
+        self._scoped_state: contextvars.ContextVar[list[Any] | None] = contextvars.ContextVar(
+            f"warroom_stdio_scope_{id(self)}",
+            default=None,
+        )
 
     @classmethod
     def from_command_line(
@@ -331,15 +358,66 @@ class StdioMcpClient(BaseMcpClient):
         )
 
     @asynccontextmanager
+    async def session_scope(self) -> AsyncGenerator[None]:
+        """Reuse one initialized stdio subprocess across calls within the same task."""
+        if self._scoped_state.get() is not None:
+            yield
+            return
+        slot: list[Any] = [None, None]
+        token = self._scoped_state.set(slot)
+        try:
+            yield
+        finally:
+            self._scoped_state.reset(token)
+            stack: AsyncExitStack | None = slot[0]
+            slot[0] = None
+            slot[1] = None
+            if stack is not None:
+                await stack.aclose()
+
+    @asynccontextmanager
     async def _open_session(self) -> AsyncGenerator[mcp.ClientSession]:
-        params = self.build_server_params()
-        async with (
-            stdio_client(params) as (read_stream, write_stream),
-            mcp.ClientSession(
-                read_stream,
-                write_stream,
-                read_timeout_seconds=self._read_timeout_seconds,
-            ) as session,
-        ):
-            await session.initialize()
-            yield session
+        slot = self._scoped_state.get()
+        if slot is None:
+            params = self.build_server_params()
+            async with (
+                stdio_client(params) as (read_stream, write_stream),
+                mcp.ClientSession(
+                    read_stream,
+                    write_stream,
+                    read_timeout_seconds=self._read_timeout_seconds,
+                ) as session,
+            ):
+                await session.initialize()
+                yield session
+            return
+
+        if slot[1] is None:
+            stack = AsyncExitStack()
+            try:
+                params = self.build_server_params()
+                read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
+                session = await stack.enter_async_context(
+                    mcp.ClientSession(
+                        read_stream,
+                        write_stream,
+                        read_timeout_seconds=self._read_timeout_seconds,
+                    )
+                )
+                await session.initialize()
+            except BaseException:
+                await stack.aclose()
+                raise
+            slot[0] = stack
+            slot[1] = session
+
+        scoped_session = cast(mcp.ClientSession, slot[1])
+        try:
+            yield scoped_session
+        except Exception:
+            broken_stack: AsyncExitStack | None = slot[0]
+            slot[0] = None
+            slot[1] = None
+            if broken_stack is not None:
+                await broken_stack.aclose()
+            raise

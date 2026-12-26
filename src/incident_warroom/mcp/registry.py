@@ -1,8 +1,10 @@
 """MCP client manager orchestrating dynamic tool discovery, parallel reads, and write guards."""
 
 import asyncio
+import contextlib
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, cast
 
 from incident_warroom.domain.errors import ActionNotPermittedError
@@ -64,6 +66,26 @@ class McpRegistry:
 
     def _config_for(self, server: McpServerName) -> ResilienceConfig:
         return self._server_configs.get(server, self._default_config)
+
+    def _write_config_for(self, server: McpServerName) -> ResilienceConfig:
+        """Return a zero-retry resilience config for non-idempotent write operations."""
+        return self._config_for(server).model_copy(update={"max_retries": 0})
+
+    @asynccontextmanager
+    async def session_scope(self) -> AsyncGenerator[None]:
+        """Keep compatible MCP provider sessions warm for the duration of one investigation."""
+        async with AsyncExitStack() as stack:
+            for provider in self._providers.values():
+                if isinstance(provider, BaseMcpClient):
+                    await stack.enter_async_context(provider.session_scope())
+            yield
+
+    async def close(self) -> None:
+        """Close persistent HTTP clients or transport resources held by MCP providers."""
+        for provider in self._providers.values():
+            if isinstance(provider, BaseMcpClient):
+                with contextlib.suppress(Exception):
+                    await provider.close()
 
     async def discover_readonly_tools(self, *, require_tools: bool = True) -> DiscoveredToolset:
         """Discover tools concurrently via `list_tools()` and expose only verified READ tools.
@@ -277,10 +299,22 @@ class McpRegistry:
                 dispatch_args=dispatch_args,
             )
 
+        if (
+            target is McpServerName.GITLAB
+            and action.tool_name == "create_merge_request"
+            and isinstance(provider, BaseMcpClient)
+        ):
+            return await self._execute_live_gitlab_mr(
+                provider=provider,
+                target=target,
+                action=action,
+                dispatch_args=dispatch_args,
+            )
+
         result = await execute_with_resilience(
             target.value,
             lambda: provider.execute_tool(action.tool_name, dispatch_args),
-            config=self._config_for(target),
+            config=self._write_config_for(target),
             cutoff=self.cutoffs[target],
             sleep=self._sleep,
         )
@@ -288,20 +322,13 @@ class McpRegistry:
             raise McpServerError(target.value, result.error or "Approved tool execution failed.")
         return result.data
 
-    async def _execute_live_github_pr(
+    def _extract_and_validate_file_changes(
         self,
         *,
-        provider: McpProvider,
         target: McpServerName,
-        action: ProposedAction,
         dispatch_args: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Execute approved GitHub PR workflow: create bot branch -> push_files -> draft PR."""
-        owner, repo = self._extract_github_owner_repo(dispatch_args)
-        branch = str(dispatch_args["branch"])
-        title = str(dispatch_args.get("title") or action.description)
-        body = str(dispatch_args.get("description") or title)
-
+        label: str,
+    ) -> list[dict[str, str]]:
         raw_changes = dispatch_args.get("file_changes")
         changes: list[dict[str, str]] = []
         if isinstance(raw_changes, list):
@@ -317,7 +344,7 @@ class McpRegistry:
             raise McpServerError(
                 target.value,
                 (
-                    "Approved GitHub PR cannot be created without file_changes "
+                    f"Approved {label} cannot be created without file_changes "
                     "(path + updated file content) to commit."
                 ),
             )
@@ -326,10 +353,32 @@ class McpRegistry:
             [c["path"] for c in changes],
             protected_patterns=self.policy.protected_path_patterns,
         )
+        return changes
+
+    async def _execute_live_github_pr(
+        self,
+        *,
+        provider: McpProvider,
+        target: McpServerName,
+        action: ProposedAction,
+        dispatch_args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute approved GitHub PR workflow: create bot branch -> push_files -> draft PR."""
+        owner, repo = self._extract_github_owner_repo(dispatch_args)
+        branch = str(dispatch_args["branch"])
+        title = str(dispatch_args.get("title") or action.description)
+        body = str(dispatch_args.get("description") or title)
+        changes = self._extract_and_validate_file_changes(
+            target=target,
+            dispatch_args=dispatch_args,
+            label="GitHub PR",
+        )
 
         base_branch = str(dispatch_args.get("base") or "").strip()
         if not base_branch:
             base_branch = await self._detect_github_base_branch(provider, target, owner, repo)
+
+        write_config = self._write_config_for(target)
 
         branch_res = await execute_with_resilience(
             target.value,
@@ -342,7 +391,7 @@ class McpRegistry:
                     "from_branch": base_branch,
                 },
             ),
-            config=self._config_for(target),
+            config=write_config,
             cutoff=self.cutoffs[target],
             sleep=self._sleep,
         )
@@ -364,7 +413,7 @@ class McpRegistry:
                     "files": changes,
                 },
             ),
-            config=self._config_for(target),
+            config=write_config,
             cutoff=self.cutoffs[target],
             sleep=self._sleep,
         )
@@ -388,7 +437,7 @@ class McpRegistry:
                     "draft": True,
                 },
             ),
-            config=self._config_for(target),
+            config=write_config,
             cutoff=self.cutoffs[target],
             sleep=self._sleep,
         )
@@ -398,6 +447,105 @@ class McpRegistry:
                 pr_res.error or "Failed to open GitHub Pull Request.",
             )
         return pr_res.data
+
+    async def _execute_live_gitlab_mr(
+        self,
+        *,
+        provider: McpProvider,
+        target: McpServerName,
+        action: ProposedAction,
+        dispatch_args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Execute approved GitLab MR workflow: create bot branch -> push_files -> draft MR."""
+        project_id = self._extract_gitlab_project_id(dispatch_args)
+        branch = str(dispatch_args["branch"])
+        title = str(dispatch_args.get("title") or action.description)
+        draft_title = title if title.lower().startswith(("draft:", "wip:")) else f"Draft: {title}"
+        description = str(dispatch_args.get("description") or title)
+        changes = self._extract_and_validate_file_changes(
+            target=target,
+            dispatch_args=dispatch_args,
+            label="GitLab MR",
+        )
+        target_branch = str(dispatch_args.get("base") or "").strip() or "main"
+        write_config = self._write_config_for(target)
+
+        branch_res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool(
+                "create_branch",
+                {
+                    "project_id": project_id,
+                    "branch": branch,
+                    "ref": target_branch,
+                },
+            ),
+            config=write_config,
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if not branch_res.ok and "already exists" not in (branch_res.error or "").lower():
+            raise McpServerError(
+                target.value,
+                branch_res.error or f"Failed to create branch '{branch}'.",
+            )
+
+        push_res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool(
+                "push_files",
+                {
+                    "project_id": project_id,
+                    "branch": branch,
+                    "commit_message": title,
+                    "files": [{"file_path": c["path"], "content": c["content"]} for c in changes],
+                },
+            ),
+            config=write_config,
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if not push_res.ok:
+            raise McpServerError(
+                target.value,
+                push_res.error or f"Failed to commit changes to '{branch}'.",
+            )
+
+        mr_res = await execute_with_resilience(
+            target.value,
+            lambda: provider.execute_tool(
+                "create_merge_request",
+                {
+                    "project_id": project_id,
+                    "title": draft_title,
+                    "description": description,
+                    "source_branch": branch,
+                    "target_branch": target_branch,
+                },
+            ),
+            config=write_config,
+            cutoff=self.cutoffs[target],
+            sleep=self._sleep,
+        )
+        if not mr_res.ok or mr_res.data is None:
+            raise McpServerError(
+                target.value,
+                mr_res.error or "Failed to open GitLab Merge Request.",
+            )
+        return mr_res.data
+
+    @staticmethod
+    def _extract_gitlab_project_id(args: dict[str, Any]) -> str:
+        project_id = str(args.get("project_id") or "").strip()
+        if project_id:
+            return project_id
+        repository = str(args.get("repository") or "").strip().strip("/").removesuffix(".git")
+        if repository:
+            return repository
+        raise McpServerError(
+            "gitlab",
+            "Approved GitLab MR is missing repository or project_id ('group/project').",
+        )
 
     async def _detect_github_base_branch(
         self,

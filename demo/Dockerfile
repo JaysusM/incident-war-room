@@ -20,4 +20,4 @@ COPY demo ./demo
 
 EXPOSE 8000
 
-CMD ["uvicorn", "incident_warroom.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "--factory", "incident_warroom.api.app:create_app", "--host", "0.0.0.0", "--port", "8000"]

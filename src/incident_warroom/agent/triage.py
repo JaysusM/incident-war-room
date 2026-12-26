@@ -138,76 +138,77 @@ class TriageOrchestrator:
         """Discover read-only MCP tools (fail-fast if none), investigate, and ground citations."""
         if on_progress is not None:
             await on_progress(15, "Discovering read-only MCP tools...")
-        discovered = await registry.discover_readonly_tools(require_tools=True)
-        healthy_servers = [
-            name
-            for name, health in sorted(discovered.server_health.items())
-            if health is McpServerHealth.HEALTHY
-        ]
-        server_summary = ", ".join(healthy_servers) if healthy_servers else "configured MCPs"
-        if on_progress is not None:
-            await on_progress(
-                35,
-                (
-                    f"Connected to {server_summary} "
-                    f"({len(discovered.readonly_tools)} read-only tools). Analyzing incident..."
-                ),
+        async with registry.session_scope():
+            discovered = await registry.discover_readonly_tools(require_tools=True)
+            healthy_servers = [
+                name
+                for name, health in sorted(discovered.server_health.items())
+                if health is McpServerHealth.HEALTHY
+            ]
+            server_summary = ", ".join(healthy_servers) if healthy_servers else "configured MCPs"
+            if on_progress is not None:
+                await on_progress(
+                    35,
+                    (
+                        f"Connected to {server_summary} "
+                        f"({len(discovered.readonly_tools)} read-only tools). Analyzing incident..."
+                    ),
+                )
+
+            use_live_tools = (
+                not isinstance(self._resolved_model, TestModel)
+                if enable_agent_tools is None
+                else enable_agent_tools
             )
+            if not use_live_tools:
+                context = await registry.gather_incident_context(event)
+                return await self.triage(event, context)
 
-        use_live_tools = (
-            not isinstance(self._resolved_model, TestModel)
-            if enable_agent_tools is None
-            else enable_agent_tools
-        )
-        if not use_live_tools:
-            context = await registry.gather_incident_context(event)
-            return await self.triage(event, context)
-
-        evidence_sink: dict[str, list[dict[str, Any]]] = {}
-        health_sink: dict[str, McpServerHealth] = dict(discovered.server_health)
-        latency_sink: dict[str, float] = {}
-        toolset = build_readonly_toolset(
-            registry,
-            discovered,
-            evidence_sink=evidence_sink,
-            health_sink=health_sink,
-            latency_sink=latency_sink,
-            on_progress=on_progress,
-            max_tool_output_chars=self._max_tool_output_chars,
-            redactor=self._redactor,
-        )
-        initial_context = AggregatedContext(
-            incident_id=event.event_id,
-            evidence={},
-            server_health=dict(health_sink),
-            degraded_servers=list(discovered.degraded_servers),
-            skipped_servers=list(discovered.skipped_servers),
-            latencies_ms={},
-        )
-        repo_graph_map: str | None = None
-        if self._repo_graph_loader is not None:
-            repo_graph_map = await self._repo_graph_loader.load_prompt_map(
-                event,
+            evidence_sink: dict[str, list[dict[str, Any]]] = {}
+            health_sink: dict[str, McpServerHealth] = dict(discovered.server_health)
+            latency_sink: dict[str, float] = {}
+            toolset = build_readonly_toolset(
                 registry,
                 discovered,
+                evidence_sink=evidence_sink,
+                health_sink=health_sink,
+                latency_sink=latency_sink,
+                on_progress=on_progress,
+                max_tool_output_chars=self._max_tool_output_chars,
+                redactor=self._redactor,
             )
-            if repo_graph_map is not None and on_progress is not None:
-                await on_progress(38, "Loaded repo-graph.json. Targeting relevant files...")
+            initial_context = AggregatedContext(
+                incident_id=event.event_id,
+                evidence={},
+                server_health=dict(health_sink),
+                degraded_servers=list(discovered.degraded_servers),
+                skipped_servers=list(discovered.skipped_servers),
+                latencies_ms={},
+            )
+            repo_graph_map: str | None = None
+            if self._repo_graph_loader is not None:
+                repo_graph_map = await self._repo_graph_loader.load_prompt_map(
+                    event,
+                    registry,
+                    discovered,
+                )
+                if repo_graph_map is not None and on_progress is not None:
+                    await on_progress(38, "Loaded repo-graph.json. Targeting relevant files...")
 
-        prompt = build_investigation_prompt(
-            event,
-            initial_context,
-            available_tools=discovered.readonly_tools,
-            repo_graph_map=repo_graph_map,
-            redactor=self._redactor,
-        )
-        run_result, elapsed_ms = await self._execute_run(
-            event=event,
-            prompt=prompt,
-            toolsets=[toolset],
-            mcp_latencies_ms=latency_sink,
-            on_progress=on_progress,
-        )
+            prompt = build_investigation_prompt(
+                event,
+                initial_context,
+                available_tools=discovered.readonly_tools,
+                repo_graph_map=repo_graph_map,
+                redactor=self._redactor,
+            )
+            run_result, elapsed_ms = await self._execute_run(
+                event=event,
+                prompt=prompt,
+                toolsets=[toolset],
+                mcp_latencies_ms=latency_sink,
+                on_progress=on_progress,
+            )
         if on_progress is not None:
             await on_progress(
                 90,
