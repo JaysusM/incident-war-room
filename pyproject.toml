@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "incident-warroom"
-version = "1.0.0"
+version = "1.1.0"
 description = "Decoupled, resilient ChatOps incident-triage engine with parallel MCP orchestration and server-side Human-in-the-Loop approval gates."
 readme = "README.md"
 requires-python = ">=3.12"

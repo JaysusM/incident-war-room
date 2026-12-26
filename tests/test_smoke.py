@@ -16,7 +16,7 @@ from incident_warroom.config import RuntimeMode, Settings
 
 def test_package_import_and_protocol_conformance() -> None:
     """Verify the package exposes its version and adapters satisfy `ChatAdapter`."""
-    assert incident_warroom.__version__ == "1.0.0"
+    assert incident_warroom.__version__ == "1.1.0"
 
     adapters: list[ChatAdapter] = [
         DiscordAdapter(bot_token="stub", channel_id=1),

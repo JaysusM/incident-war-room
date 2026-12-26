@@ -89,7 +89,7 @@ docker run -d \
   ghcr.io/jaysusm/incident-war-room:latest
 ```
 
-Pin a specific version with `:v1.0.0`, or build locally with `docker build -t incident-war-room:local .`.
+Pin a specific version with `:v1.1.0`, or build locally with `docker build -t incident-war-room:local .`.
 
 ### 3. Local Development & Testing (Python 3.12+ & `uv`)
 
