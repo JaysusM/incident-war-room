@@ -12,6 +12,7 @@ from incident_warroom.mcp.errors import (
     McpRateLimitError,
     McpServerError,
     McpTimeoutError,
+    McpToolError,
 )
 from incident_warroom.mcp.resilience import FailureCutoff, execute_with_resilience
 from incident_warroom.mcp.schemas import CutoffState, ResilienceConfig
@@ -164,3 +165,77 @@ async def test_non_retryable_errors_fail_fast(
     assert result.attempts == 1
     assert calls == 1
     assert cutoff.consecutive_failures == (1 if should_count_as_server_failure else 0)
+
+
+async def test_mcp_tool_error_fails_fast_keeps_server_healthy_and_never_trips_cutoff() -> None:
+    """Tool-level `McpToolError` (e.g. 404 missing file) does not retry or trip `FailureCutoff`."""
+    config = ResilienceConfig(max_retries=3, failure_threshold=2, base_backoff_seconds=0.0)
+    cutoff = FailureCutoff("github", config)
+    calls = 0
+
+    async def missing_file_op() -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        raise McpToolError("github", "404 Not Found: repo-graph.json")
+
+    for _ in range(4):
+        result = await execute_with_resilience(
+            "github",
+            missing_file_op,
+            config=config,
+            cutoff=cutoff,
+        )
+        assert result.ok is False
+        assert result.health is McpServerHealth.HEALTHY
+        assert result.attempts == 1
+
+    assert calls == 4
+    assert cutoff.state is CutoffState.CLOSED
+    assert cutoff.consecutive_failures == 0
+
+
+async def test_cancelled_half_open_probe_releases_slot_for_next_probe() -> None:
+    """Cancelling a `HALF_OPEN` probe releases the probe slot instead of wedging the cutoff."""
+    now = 100.0
+    config = ResilienceConfig(
+        max_retries=0,
+        failure_threshold=1,
+        reset_timeout_seconds=10.0,
+        base_backoff_seconds=0.0,
+    )
+    cutoff = FailureCutoff("github", config, clock=lambda: now)
+
+    async def fail_once() -> dict[str, str]:
+        raise McpTimeoutError("github")
+
+    first = await execute_with_resilience("github", fail_once, config=config, cutoff=cutoff)
+    assert first.ok is False
+    assert cutoff.state is CutoffState.OPEN
+
+    now = 115.0
+    probe_started = asyncio.Event()
+
+    async def slow_probe() -> dict[str, str]:
+        probe_started.set()
+        await asyncio.sleep(5.0)
+        return {"ok": "never"}
+
+    task = asyncio.create_task(
+        execute_with_resilience("github", slow_probe, config=config, cutoff=cutoff)
+    )
+    await probe_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert cutoff.state is CutoffState.HALF_OPEN
+
+    async def recovered_probe() -> dict[str, str]:
+        return {"ok": "recovered"}
+
+    recovered = await execute_with_resilience(
+        "github", recovered_probe, config=config, cutoff=cutoff
+    )
+    assert recovered.ok is True
+    assert recovered.health is McpServerHealth.HEALTHY
+    assert cutoff.state is CutoffState.CLOSED

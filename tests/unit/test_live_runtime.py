@@ -43,6 +43,7 @@ from incident_warroom.domain.models import (
     build_idempotency_key,
 )
 from incident_warroom.mcp.clients import BaseMcpClient, LiveMcpClient, StdioMcpClient
+from incident_warroom.mcp.errors import McpRateLimitError, McpServerError, McpToolError
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpRegistry
 from incident_warroom.mcp.schemas import McpServerName
@@ -632,6 +633,87 @@ def test_live_mcp_client_extracts_embedded_text_resources() -> None:
     assert normalized["content"] == "<footer>hello</footer>"
     assert "28591d0" in normalized["summary"]
     assert "src/Footer.astro" in normalized["uri"]
+
+
+def test_live_mcp_client_classifies_is_error_tool_results() -> None:
+    """`is_error=True` maps 404/validation errors to `McpToolError` and 429/5xx to transient."""
+    client = LiveMcpClient(
+        server_name=McpServerName.GITHUB,
+        url="https://api.githubcopilot.com/mcp/",
+    )
+
+    not_found = CallToolResult(
+        is_error=True,
+        content=[TextContent(type="text", text="404 Not Found: repo-graph.json does not exist")],
+    )
+    with pytest.raises(McpToolError) as not_found_exc:
+        client.normalize_tool_result(not_found)
+    assert not_found_exc.value.retryable is False
+
+    rate_limited = CallToolResult(
+        is_error=True,
+        content=[TextContent(type="text", text="HTTP 429 Too Many Requests: rate limit exceeded")],
+    )
+    with pytest.raises(McpRateLimitError) as rl_exc:
+        client.normalize_tool_result(rate_limited)
+    assert rl_exc.value.retryable is True
+
+    upstream_503 = CallToolResult(
+        is_error=True,
+        content=[TextContent(type="text", text="503 Service Unavailable from upstream")],
+    )
+    with pytest.raises(McpServerError) as srv_exc:
+        client.normalize_tool_result(upstream_503)
+    assert srv_exc.value.retryable is True
+
+
+async def test_llm_transient_retry_uses_single_retry_loop_without_sdk_multiplication() -> None:
+    """Outer retry loop handles 503s with `ModelSettings(max_retries=0)` to prevent multiplying."""
+    seen_model_settings: list[dict[str, Any]] = []
+    attempts = 0
+
+    def _flaky_model(_messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal attempts
+        attempts += 1
+        if info.model_settings is not None:
+            seen_model_settings.append(dict(info.model_settings))
+        if attempts <= 2:
+            raise ModelHTTPError(status_code=503, model_name="flaky", body="temporarily busy")
+        output_tool = info.output_tools[0].name
+        draft = AgentInvestigationDraft(
+            root_cause_summary="Recovered on third attempt.",
+            non_technical_summary="Issue analyzed.",
+            technical_report="Succeeded on retry 2.",
+            confidence=0.85,
+        )
+        return ModelResponse(parts=[ToolCallPart(output_tool, draft.model_dump())])
+
+    sleeps: list[float] = []
+
+    async def _record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    orchestrator = TriageOrchestrator(
+        model=FunctionModel(_flaky_model, model_name="flaky"),
+        max_llm_retries=2,
+        sleep=_record_sleep,
+    )
+    github = OfflineFakeMcpServer(McpServerName.GITHUB, fixture_data={"files": ["src/app.py"]})
+    registry = McpRegistry({McpServerName.GITHUB: github})
+    event = IncidentEvent(
+        event_id="inc-retry-once",
+        source=IncidentSource.CHAT,
+        title="Retry ownership test",
+        summary="Verify single retry loop",
+        service="api",
+    )
+
+    result = await orchestrator.investigate_with_discovery(event, registry)
+    assert result.report.root_cause_summary == "Recovered on third attempt."
+    assert attempts == 3
+    assert len(sleeps) == 2
+    assert seen_model_settings
+    assert all(ms.get("max_retries") == 0 for ms in seen_model_settings)
 
 
 async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_draft_pr() -> None:

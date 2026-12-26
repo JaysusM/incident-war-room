@@ -252,6 +252,23 @@ async def test_alembic_migrations_upgrade_and_downgrade_roundtrip(tmp_path: Path
     saved = await store.enqueue_action(_make_action(action_id="act-after-reupgrade"))
     assert await store.get_action(saved.action_id) == saved
 
+    await store.transition_action(
+        saved.action_id,
+        expected_status=ApprovalStatus.PENDING,
+        new_status=ApprovalStatus.APPROVED,
+        actor="discord:oncall-1",
+    )
+    await store.transition_action(
+        saved.action_id,
+        expected_status=ApprovalStatus.APPROVED,
+        new_status=ApprovalStatus.EXECUTED,
+        actor="discord:oncall-1",
+        result_url="https://github.com/org/repo/pull/7",
+    )
+    reloaded = await store.get_action(saved.action_id)
+    assert reloaded is not None
+    assert reloaded.result_url == "https://github.com/org/repo/pull/7"
+
 
 async def test_entity_repositories_work_independently(tmp_path: Path) -> None:
     """`SqliteAuditStore` and `SqliteActionStore` compose cleanly over a shared `SqliteDatabase`."""

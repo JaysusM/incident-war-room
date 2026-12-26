@@ -41,6 +41,8 @@ class ActionStore(Protocol):
         new_status: ApprovalStatus,
         actor: str,
         detail: dict[str, Any] | None = None,
+        result_url: str | None = None,
+        error_message: str | None = None,
     ) -> ProposedAction:
         """Atomically transition an action state via compare-and-swap semantics."""
         ...
@@ -69,6 +71,8 @@ class SqliteActionStore:
                 arguments_json=args_json,
                 idempotency_key=action.idempotency_key,
                 status=action.status.value,
+                result_url=action.result_url,
+                error_message=action.error_message,
                 created_at=now_iso,
                 updated_at=now_iso,
             )
@@ -133,6 +137,8 @@ class SqliteActionStore:
         new_status: ApprovalStatus,
         actor: str,
         detail: dict[str, Any] | None = None,
+        result_url: str | None = None,
+        error_message: str | None = None,
     ) -> ProposedAction:
         """Atomically advance an action status and record an audit event."""
         now_iso = datetime.now(UTC).isoformat()
@@ -151,13 +157,22 @@ class SqliteActionStore:
                     current_status=current_status,
                 )
 
+            update_values: dict[str, Any] = {
+                "status": new_status.value,
+                "updated_at": now_iso,
+            }
+            if result_url is not None:
+                update_values["result_url"] = result_url
+            if error_message is not None:
+                update_values["error_message"] = error_message
+
             cas_stmt = (
                 update(proposed_actions)
                 .where(
                     proposed_actions.c.action_id == action_id,
                     proposed_actions.c.status == expected_status.value,
                 )
-                .values(status=new_status.value, updated_at=now_iso)
+                .values(**update_values)
             )
             cursor = await self._db.execute(conn, cas_stmt)
             if cursor.rowcount != 1:
@@ -208,6 +223,8 @@ class SqliteActionStore:
 
     @staticmethod
     def _row_to_action(row: aiosqlite.Row) -> ProposedAction:
+        raw_result_url = row["result_url"]
+        raw_error_message = row["error_message"]
         return ProposedAction(
             action_id=str(row["action_id"]),
             incident_id=str(row["incident_id"]),
@@ -220,4 +237,6 @@ class SqliteActionStore:
             ),
             idempotency_key=str(row["idempotency_key"]),
             status=ApprovalStatus(str(row["status"])),
+            result_url=None if raw_result_url is None else str(raw_result_url),
+            error_message=None if raw_error_message is None else str(raw_error_message),
         )

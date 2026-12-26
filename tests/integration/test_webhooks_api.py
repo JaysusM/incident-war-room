@@ -125,7 +125,20 @@ async def test_chat_webhook_end_to_end_hmac_idempotency_and_approval_flow(tmp_pa
         action_detail = await client.get(f"/actions/{action_id}")
         assert action_detail.status_code == 200
         assert action_detail.json()["status"] == "executed"
+        assert action_detail.json()["result_url"] == "https://offline.local/github/pr/1"
         assert (await client.get("/actions/act-missing")).status_code == 404
+
+        # Invalid chat webhook body returns 422 instead of 500.
+        invalid_body = json.dumps({"message_id": "bad-1", "channel_id": "c"}).encode("utf-8")
+        invalid_resp = await client.post(
+            "/webhooks/chat/webhook",
+            content=invalid_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Warroom-Signature-256": _sign(invalid_body, "chat-secret", prefix="sha256="),
+            },
+        )
+        assert invalid_resp.status_code == 422
 
         inc_audit = await client.get("/incidents/chat-webhook-msg-101/audit")
         assert inc_audit.status_code == 200

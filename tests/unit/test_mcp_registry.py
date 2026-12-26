@@ -21,7 +21,7 @@ from incident_warroom.domain.models import (
     build_idempotency_key,
 )
 from incident_warroom.mcp.clients import LiveMcpClient
-from incident_warroom.mcp.errors import McpServerError, McpToolDiscoveryError
+from incident_warroom.mcp.errors import McpServerError, McpToolDiscoveryError, McpToolError
 from incident_warroom.mcp.mocks import OfflineFakeMcpServer
 from incident_warroom.mcp.registry import McpRegistry
 from incident_warroom.mcp.schemas import (
@@ -385,12 +385,19 @@ def test_live_mcp_client_protocol_conformance_and_result_normalization() -> None
     plain_text = CallToolResult(content=[TextContent(type="text", text="raw log line")])
     assert client.normalize_tool_result(plain_text) == {"text": "raw log line"}
 
-    err_result = CallToolResult(
-        content=[TextContent(type="text", text="upstream failure")],
+    tool_err = CallToolResult(
+        content=[TextContent(type="text", text="file not found")],
+        is_error=True,
+    )
+    with pytest.raises(McpToolError, match="file not found"):
+        client.normalize_tool_result(tool_err)
+
+    server_err = CallToolResult(
+        content=[TextContent(type="text", text="HTTP 503 upstream failure")],
         is_error=True,
     )
     with pytest.raises(McpServerError, match="upstream failure"):
-        client.normalize_tool_result(err_result)
+        client.normalize_tool_result(server_err)
 
     sdk_tool = Tool(
         name="search_code",

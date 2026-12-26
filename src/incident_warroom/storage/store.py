@@ -32,6 +32,8 @@ class ApprovalStore(Protocol):
         new_status: ApprovalStatus,
         actor: str,
         detail: dict[str, Any] | None = None,
+        result_url: str | None = None,
+        error_message: str | None = None,
     ) -> ProposedAction:
         """Atomically transition an action state via compare-and-swap semantics."""
         ...
@@ -74,6 +76,8 @@ class SqliteApprovalStore:
         new_status: ApprovalStatus,
         actor: str,
         detail: dict[str, Any] | None = None,
+        result_url: str | None = None,
+        error_message: str | None = None,
     ) -> ProposedAction:
         """Delegate atomic CAS transition to `SqliteActionStore`."""
         return await self.actions.transition(
@@ -82,6 +86,8 @@ class SqliteApprovalStore:
             new_status=new_status,
             actor=actor,
             detail=detail,
+            result_url=result_url,
+            error_message=error_message,
         )
 
     async def append_audit(self, entry: AuditEntry) -> None:

@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from incident_warroom import __version__
 from incident_warroom.agent.errors import InvestigationRunError
@@ -134,7 +134,13 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             prefix="sha256=",
             error_detail="Invalid chat webhook signature.",
         )
-        parsed = ChatWebhookRequest.model_validate(raw)
+        try:
+            parsed = ChatWebhookRequest.model_validate(raw)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=exc.errors(include_url=False),
+            ) from exc
         message, event = normalize_chat_webhook(platform, parsed)
         resolved_message, prompt = container.resolve_message_repository(message)
         if resolved_message is None:

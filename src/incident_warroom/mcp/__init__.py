@@ -8,6 +8,7 @@ from incident_warroom.mcp.errors import (
     McpServerError,
     McpTimeoutError,
     McpToolDiscoveryError,
+    McpToolError,
     McpUpstreamError,
     is_retryable_error,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "McpServerName",
     "McpTimeoutError",
     "McpToolDiscoveryError",
+    "McpToolError",
     "McpUpstreamError",
     "OfflineFakeMcpServer",
     "RecordedToolCall",

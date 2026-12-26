@@ -23,6 +23,7 @@ from incident_warroom.mcp.errors import (
     McpServerError,
     McpTimeoutError,
     McpToolDiscoveryError,
+    McpToolError,
     McpUpstreamError,
 )
 from incident_warroom.mcp.schemas import McpServerName
@@ -135,7 +136,7 @@ class BaseMcpClient(ABC):
             )
         if raw_result.is_error:
             message = self._extract_text(raw_result) or "Remote MCP tool returned is_error=True."
-            raise McpServerError(self.server_name.value, message)
+            raise self._classify_tool_error(message)
 
         if raw_result.structured_content is not None:
             return dict(raw_result.structured_content)
@@ -184,6 +185,27 @@ class BaseMcpClient(ABC):
                     }
                 )
         return extracted
+
+    def _classify_tool_error(self, message: str) -> McpUpstreamError:
+        """Classify a `CallToolResult(is_error=True)` payload into transient vs. tool error."""
+        lowered = message.lower()
+        if "429" in lowered or "rate limit" in lowered or "too many requests" in lowered:
+            return McpRateLimitError(self.server_name.value, message)
+        if any(
+            marker in lowered
+            for marker in (
+                "500",
+                "502",
+                "503",
+                "504",
+                "internal server error",
+                "bad gateway",
+                "service unavailable",
+                "gateway timeout",
+            )
+        ):
+            return McpServerError(self.server_name.value, message)
+        return McpToolError(self.server_name.value, message)
 
     def _classify_mcp_error(self, exc: mcp.MCPError) -> McpUpstreamError:
         message = str(exc)

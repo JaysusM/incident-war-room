@@ -67,6 +67,17 @@ class McpMalformedPayloadError(McpUpstreamError):
         super().__init__(server, message, retryable=False)
 
 
+class McpToolError(McpUpstreamError):
+    """Raised when an MCP server responds cleanly with a tool-level error (`is_error=True`)."""
+
+    def __init__(
+        self,
+        server: str,
+        message: str = "Remote MCP tool returned an error.",
+    ) -> None:
+        super().__init__(server, message, retryable=False)
+
+
 class McpToolDiscoveryError(McpUpstreamError):
     """Raised when no suitable read-only tools can be discovered from configured MCP servers."""
 

@@ -16,6 +16,8 @@ proposed_actions = Table(
     Column("arguments_json", Text, nullable=False),
     Column("idempotency_key", String(128), nullable=False, unique=True),
     Column("status", String(32), nullable=False),
+    Column("result_url", Text, nullable=True),
+    Column("error_message", Text, nullable=True),
     Column("created_at", String(64), nullable=False),
     Column("updated_at", String(64), nullable=False),
 )

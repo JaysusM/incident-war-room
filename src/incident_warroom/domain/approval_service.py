@@ -107,25 +107,30 @@ class ApprovalGateService:
         try:
             execution_result = await self._executor(approved)
         except Exception as exc:
-            failed = await self._store.transition_action(
+            return await self._store.transition_action(
                 action_id,
                 expected_status=ApprovalStatus.APPROVED,
                 new_status=ApprovalStatus.FAILED,
                 actor=actor,
                 detail={"error": str(exc), "error_type": type(exc).__name__},
+                error_message=str(exc),
             )
-            return failed.model_copy(update={"error_message": str(exc)})
 
-        executed = await self._store.transition_action(
+        raw_url = (
+            execution_result.get("html_url")
+            or execution_result.get("pr_url")
+            or execution_result.get("web_url")
+            or execution_result.get("url")
+        )
+        result_url = str(raw_url).strip() if isinstance(raw_url, str) and raw_url.strip() else None
+        return await self._store.transition_action(
             action_id,
             expected_status=ApprovalStatus.APPROVED,
             new_status=ApprovalStatus.EXECUTED,
             actor=actor,
             detail={"result": execution_result},
+            result_url=result_url,
         )
-        raw_url = execution_result.get("html_url") or execution_result.get("url")
-        result_url = str(raw_url).strip() if isinstance(raw_url, str) and raw_url.strip() else None
-        return executed.model_copy(update={"result_url": result_url})
 
     async def dismiss(
         self,

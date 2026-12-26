@@ -119,7 +119,14 @@ async def test_authorized_approve_executes_and_records_full_audit_trail(tmp_path
     result = await service.approve(action.action_id, actor="discord:alice")
 
     assert result.status is ApprovalStatus.EXECUTED
+    assert result.result_url == "https://github.com/org/repo/pull/99"
     assert seen_statuses == [ApprovalStatus.APPROVED]
+
+    reloaded = await store.get_action(action.action_id)
+    assert reloaded is not None
+    assert reloaded.status is ApprovalStatus.EXECUTED
+    assert reloaded.result_url == "https://github.com/org/repo/pull/99"
+    assert reloaded.error_message is None
 
     audit = await store.list_audit_entries(action.incident_id)
     assert [entry.event_type for entry in audit] == [
@@ -149,6 +156,13 @@ async def test_executor_failure_transitions_to_failed_status(tmp_path: Path) -> 
     result = await service.approve(action.action_id, actor="discord:alice")
 
     assert result.status is ApprovalStatus.FAILED
+    assert result.error_message == "GitHub MCP returned HTTP 500"
+
+    reloaded = await store.get_action(action.action_id)
+    assert reloaded is not None
+    assert reloaded.status is ApprovalStatus.FAILED
+    assert reloaded.error_message == "GitHub MCP returned HTTP 500"
+    assert reloaded.result_url is None
     audit = await store.list_audit_entries(action.incident_id)
     assert [entry.event_type for entry in audit] == [
         "action_enqueued",

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import McpServerHealth
-from incident_warroom.mcp.errors import McpTimeoutError, is_retryable_error
+from incident_warroom.mcp.errors import McpTimeoutError, McpToolError, is_retryable_error
 from incident_warroom.mcp.schemas import CutoffState, McpCallResult, ResilienceConfig
 
 
@@ -72,6 +72,11 @@ class FailureCutoff:
             self.state = CutoffState.OPEN
             self._opened_at = self._clock()
 
+    def release_probe(self) -> None:
+        """Release an in-flight half-open probe when cancelled before completion."""
+        if self.state is CutoffState.HALF_OPEN:
+            self._half_open_probe_in_flight = False
+
 
 async def execute_with_resilience[T](
     server: str,
@@ -97,41 +102,63 @@ async def execute_with_resilience[T](
     last_error: BaseException | None = None
     attempts = 0
 
-    for attempt in range(config.max_retries + 1):
-        attempts = attempt + 1
-        try:
-            result = await asyncio.wait_for(operation(), timeout=config.timeout_seconds)
-        except TimeoutError:
-            exc: BaseException = McpTimeoutError(
-                server, f"Timed out after {config.timeout_seconds:.2f}s."
-            )
-        except BaseException as raw_exc:
-            if isinstance(raw_exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
-                raise
-            exc = raw_exc
-        else:
-            cutoff.record_success()
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            health = McpServerHealth.HEALTHY if attempt == 0 else McpServerHealth.DEGRADED
-            return McpCallResult(
-                server=server,
-                ok=True,
-                data=result,
-                health=health,
-                latency_ms=elapsed_ms,
-                attempts=attempts,
-            )
+    try:
+        for attempt in range(config.max_retries + 1):
+            attempts = attempt + 1
+            try:
+                result = await asyncio.wait_for(operation(), timeout=config.timeout_seconds)
+            except TimeoutError:
+                exc: BaseException = McpTimeoutError(
+                    server, f"Timed out after {config.timeout_seconds:.2f}s."
+                )
+            except BaseException as raw_exc:
+                if isinstance(raw_exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                    raise
+                exc = raw_exc
+            else:
+                cutoff.record_success()
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                health = McpServerHealth.HEALTHY if attempt == 0 else McpServerHealth.DEGRADED
+                return McpCallResult(
+                    server=server,
+                    ok=True,
+                    data=result,
+                    health=health,
+                    latency_ms=elapsed_ms,
+                    attempts=attempts,
+                )
 
-        last_error = exc
-        if is_retryable_error(exc) and attempt < config.max_retries:
-            backoff = config.base_backoff_seconds * (2**attempt)
-            if backoff > 0.0:
-                await sleep(backoff)
-            continue
-        break
+            last_error = exc
+            if is_retryable_error(exc) and attempt < config.max_retries:
+                backoff = config.base_backoff_seconds * (2**attempt)
+                if backoff > 0.0:
+                    await sleep(backoff)
+                continue
+            break
+    except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+        cutoff.release_probe()
+        raise
+
+    if isinstance(last_error, McpToolError):
+        # The MCP server responded cleanly with a tool-level error (e.g. 404 missing file);
+        # do not treat it as an upstream server outage or trip FailureCutoff.
+        if cutoff.state is CutoffState.HALF_OPEN:
+            cutoff.record_success()
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return McpCallResult(
+            server=server,
+            ok=False,
+            data=None,
+            health=McpServerHealth.HEALTHY,
+            error=str(last_error),
+            latency_ms=elapsed_ms,
+            attempts=attempts,
+        )
 
     if last_error is not None and not isinstance(last_error, DomainPolicyError):
         cutoff.record_failure()
+    elif isinstance(last_error, DomainPolicyError):
+        cutoff.release_probe()
 
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     return McpCallResult(

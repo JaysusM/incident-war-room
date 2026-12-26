@@ -95,9 +95,11 @@ class TriageOrchestrator:
         usage_limits: UsageLimits | None = None,
         on_progress: ProgressReporter | None = None,
     ) -> Any:
+        # Retry ownership lives in this outer loop so progress updates, backoff,
+        # and deterministic test sleep hooks are not multiplied by SDK-level retries.
         model_settings = ModelSettings(
             request_timeout=self._request_timeout_seconds,
-            max_retries=self._max_llm_retries,
+            max_retries=0,
         )
         for attempt in range(self._max_llm_retries + 1):
             try:
