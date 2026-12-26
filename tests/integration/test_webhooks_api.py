@@ -227,3 +227,80 @@ async def test_manual_github_and_sentry_webhook_endpoints(tmp_path: Path) -> Non
         )
         assert sentry_ok.status_code == 200
         assert sentry_ok.json()["incident_id"] == "sentry-9001"
+
+
+async def test_api_bearer_auth_and_live_fail_closed_webhooks(tmp_path: Path) -> None:
+    """Bearer auth gates protected endpoints, and live mode fails closed when secrets are unset."""
+    # 1. Explicit API_AUTH_TOKEN enforces Bearer auth while keeping /health public.
+    authed_settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "authed.db",
+        authorized_approvers="api:dev-1",
+        api_auth_token=SecretStr("top-secret-api-token"),
+    )
+    authed_app = create_app(authed_settings)
+    async with AsyncClient(
+        transport=ASGITransport(app=authed_app),
+        base_url="http://testserver",
+    ) as client:
+        assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/actions")).status_code == 401
+        assert (await client.get("/audit")).status_code == 401
+        assert (
+            await client.post(
+                "/investigations",
+                json={"title": "Test", "service": "api"},
+                headers={"Authorization": "Bearer wrong-token"},
+            )
+        ).status_code == 401
+
+        auth_headers = {"Authorization": "Bearer top-secret-api-token"}
+        ok_inv = await client.post(
+            "/investigations",
+            json={"event_id": "auth-1", "title": "Auth test", "service": "api"},
+            headers=auth_headers,
+        )
+        assert ok_inv.status_code == 200
+        action_id = ok_inv.json()["pending_action_ids"][0]
+
+        assert (
+            await client.post(
+                f"/actions/{action_id}/decision",
+                json={"actor": "api:dev-1", "decision": "dismiss"},
+            )
+        ).status_code == 401
+        assert (
+            await client.post(
+                f"/actions/{action_id}/decision",
+                json={"actor": "api:dev-1", "decision": "dismiss"},
+                headers=auth_headers,
+            )
+        ).status_code == 200
+        assert (await client.get("/actions", headers=auth_headers)).status_code == 200
+        assert (await client.get("/audit", headers=auth_headers)).status_code == 200
+
+    # 2. Live mode without API_AUTH_TOKEN or webhook secrets fails closed (401).
+    live_unconfigured = Settings(
+        warroom_mode=RuntimeMode.LIVE,
+        database_path=tmp_path / "live_unconfigured.db",
+        api_auth_token=None,
+        chat_webhook_secret=None,
+        github_webhook_secret=None,
+        sentry_webhook_secret=None,
+    )
+    live_app = create_app(live_unconfigured)
+    async with AsyncClient(
+        transport=ASGITransport(app=live_app),
+        base_url="http://testserver",
+    ) as client:
+        assert (await client.get("/health")).status_code == 200
+        assert (await client.get("/actions")).status_code == 401
+        assert (await client.get("/audit")).status_code == 401
+        assert (
+            await client.post(
+                "/webhooks/chat/webhook",
+                json={"message_id": "m1", "channel_id": "c1", "sender": "u1", "text": "bug"},
+            )
+        ).status_code == 401
+        assert (await client.post("/webhooks/github", json={"action": "opened"})).status_code == 401
+        assert (await client.post("/webhooks/sentry", json={"event_id": "s1"})).status_code == 401

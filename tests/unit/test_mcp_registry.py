@@ -410,3 +410,35 @@ def test_live_mcp_client_protocol_conformance_and_result_normalization() -> None
     assert descriptor.name == "search_code"
     assert descriptor.read_only_hint is True
     assert descriptor.destructive_hint is False
+
+
+async def test_database_sql_guard_checks_non_query_parameter_names() -> None:
+    """SQL guard blocks mutating queries passed under `sql`, `statement`, or `command` keys."""
+    database = OfflineFakeMcpServer(
+        McpServerName.DATABASE,
+        tools=[
+            McpToolDescriptor(
+                server="database",
+                name="query_pg",
+                read_only_hint=True,
+            )
+        ],
+    )
+    registry = McpRegistry({McpServerName.DATABASE: database})
+    await registry.discover_readonly_tools()
+
+    for key in ("sql", "statement", "command"):
+        with pytest.raises(UnsafeQueryError):
+            await registry.run_readonly_tool(
+                McpServerName.DATABASE,
+                "query_pg",
+                {key: "DELETE FROM users WHERE id = 1"},
+            )
+
+    safe_result = await registry.run_readonly_tool(
+        McpServerName.DATABASE,
+        "query_pg",
+        {"sql": "SELECT $$safe; literal$$ AS msg FROM v_checkout_errors_summary LIMIT 1"},
+    )
+    assert safe_result.ok is True
+    assert len(database.tool_calls) == 1

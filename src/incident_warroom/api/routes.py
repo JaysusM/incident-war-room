@@ -1,10 +1,11 @@
 """HTTP route handlers for health, investigations, signed webhooks, and approvals."""
 
+import hmac
 import json
 import uuid
 from typing import Any, cast
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr, ValidationError
 
@@ -25,7 +26,7 @@ from incident_warroom.api.webhooks import (
     normalize_sentry_webhook,
     verify_hmac_sha256,
 )
-from incident_warroom.config import Settings
+from incident_warroom.config import RuntimeMode, Settings
 from incident_warroom.domain.errors import (
     ActionNotFoundError,
     ActionNotPermittedError,
@@ -59,29 +60,73 @@ def _parse_json_dict(body: bytes) -> dict[str, Any]:
     return {str(k): v for k, v in typed_dict.items()}
 
 
+def _extract_secret(secret: SecretStr | None) -> str | None:
+    if secret is None:
+        return None
+    value = secret.get_secret_value().strip()
+    return value or None
+
+
 async def _read_verified_json(
     request: Request,
     *,
+    settings: Settings,
     secret: SecretStr | None,
+    secret_env_name: str,
     signature_header: str,
     prefix: str = "",
     error_detail: str,
 ) -> dict[str, Any]:
-    """Read request bytes, verify optional HMAC-SHA256 signature, and parse a JSON object."""
+    """Read bytes, verify HMAC-SHA256 signature (fail-closed in live mode), and parse JSON."""
     body = await request.body()
-    if secret is not None:
+    resolved_secret = _extract_secret(secret)
+    if resolved_secret is not None:
         signature = request.headers.get(signature_header)
-        if not verify_hmac_sha256(body, signature, secret.get_secret_value(), prefix=prefix):
+        if not verify_hmac_sha256(body, signature, resolved_secret, prefix=prefix):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=error_detail,
             )
+    elif settings.warroom_mode is RuntimeMode.LIVE and not settings.allow_unsigned_webhooks:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"{secret_env_name} must be configured to accept webhooks in live mode.",
+        )
     return _parse_json_dict(body)
 
 
 def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     """Create the FastAPI `APIRouter` bound to `container` and `settings`."""
     router = APIRouter()
+
+    def _require_api_auth(request: Request) -> None:
+        """Require a valid `Authorization: Bearer` token when configured or in `live` mode."""
+        expected = _extract_secret(settings.api_auth_token)
+        if expected is None:
+            if settings.warroom_mode is RuntimeMode.LIVE:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="API_AUTH_TOKEN must be configured in live mode.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return
+
+        auth_header = request.headers.get("Authorization", "").strip()
+        scheme, _, provided = auth_header.partition(" ")
+        if scheme.lower() != "bearer" or not provided.strip():
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing Bearer token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not hmac.compare_digest(provided.strip(), expected):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid API bearer token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    protected = [Depends(_require_api_auth)]
 
     async def _run_or_503(event: IncidentEvent) -> InvestigationResponse:
         try:
@@ -113,6 +158,7 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     @router.post(
         "/investigations",
         response_model=InvestigationResponse,
+        dependencies=protected,
         tags=["investigations"],
     )
     async def create_investigation(payload: ManualInvestigationRequest) -> InvestigationResponse:
@@ -129,7 +175,9 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
         """Ingest a generic chat webhook (Slack, Teams, Mattermost, or custom URL)."""
         raw = await _read_verified_json(
             request,
+            settings=settings,
             secret=settings.chat_webhook_secret,
+            secret_env_name="CHAT_WEBHOOK_SECRET",
             signature_header="X-Warroom-Signature-256",
             prefix="sha256=",
             error_detail="Invalid chat webhook signature.",
@@ -173,7 +221,9 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
         """Ingest optional GitHub issue/workflow webhooks with HMAC-SHA256 verification."""
         payload = await _read_verified_json(
             request,
+            settings=settings,
             secret=settings.github_webhook_secret,
+            secret_env_name="GITHUB_WEBHOOK_SECRET",
             signature_header="X-Hub-Signature-256",
             prefix="sha256=",
             error_detail="Invalid GitHub webhook signature.",
@@ -191,7 +241,9 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
         """Ingest optional Sentry issue alert webhooks with HMAC-SHA256 verification."""
         payload = await _read_verified_json(
             request,
+            settings=settings,
             secret=settings.sentry_webhook_secret,
+            secret_env_name="SENTRY_WEBHOOK_SECRET",
             signature_header="Sentry-Hook-Signature",
             error_detail="Invalid Sentry webhook signature.",
         )
@@ -201,6 +253,7 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     @router.post(
         "/actions/{action_id}/decision",
         response_model=ProposedAction,
+        dependencies=protected,
         tags=["approvals"],
     )
     async def decide_action(action_id: str, payload: ActionDecisionRequest) -> ProposedAction:
@@ -227,6 +280,7 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     @router.get(
         "/actions",
         response_model=list[ProposedAction],
+        dependencies=protected,
         tags=["approvals"],
     )
     async def list_actions(
@@ -240,6 +294,7 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     @router.get(
         "/actions/{action_id}",
         response_model=ProposedAction,
+        dependencies=protected,
         tags=["approvals"],
     )
     async def get_action(action_id: str) -> ProposedAction:
@@ -256,6 +311,7 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     @router.get(
         "/incidents/{incident_id}/audit",
         response_model=list[AuditEntry],
+        dependencies=protected,
         tags=["audit"],
     )
     async def list_incident_audit(incident_id: str) -> list[AuditEntry]:
@@ -266,6 +322,7 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     @router.get(
         "/audit",
         response_model=list[AuditEntry],
+        dependencies=protected,
         tags=["audit"],
     )
     async def list_recent_audit(

@@ -33,6 +33,7 @@ DEMO_LOGS_URL = os.environ.get("DEMO_LOGS_URL", "http://demo-logs-mcp:9102").rst
 DEMO_POSTGRES_ADMIN_DSN = os.environ.get("DEMO_POSTGRES_ADMIN_DSN", "").strip() or None
 DEMO_POSTGRES_READONLY_DSN = os.environ.get("DEMO_POSTGRES_READONLY_DSN", "").strip() or None
 CHAT_WEBHOOK_SECRET = os.environ.get("CHAT_WEBHOOK_SECRET", "").strip() or None
+API_AUTH_TOKEN = os.environ.get("API_AUTH_TOKEN", "").strip() or None
 HTML_PATH = Path(__file__).with_name("chat_ui.html")
 
 INSPECTED_RELATIONS: tuple[tuple[str, Literal["view", "table"], bool, str], ...] = (
@@ -134,6 +135,7 @@ def create_chat_ui_app(
     postgres_readonly_dsn: str | None = None,
     postgres_query_fn: PostgresQueryFn | None = None,
     webhook_secret: str | None = None,
+    api_auth_token: str | None = None,
     http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create the FastAPI app serving the demo chat UI and direct sandbox inspectors."""
@@ -148,6 +150,8 @@ def create_chat_ui_app(
     )
     run_pg_query = postgres_query_fn or _execute_postgres_readonly
     secret = CHAT_WEBHOOK_SECRET if webhook_secret is None else webhook_secret
+    auth_token = API_AUTH_TOKEN if api_auth_token is None else api_auth_token
+    auth_headers = {"Authorization": f"Bearer {auth_token}"} if auth_token else {}
     outbound_events: list[dict[str, Any]] = []
 
     app = FastAPI(title="incident-warroom-demo-chat")
@@ -201,6 +205,7 @@ def create_chat_ui_app(
                     "decision": payload.decision,
                     "platform": "webhook",
                 },
+                headers=auth_headers,
             )
             if resp.status_code >= 400:
                 detail = resp.json() if resp.content else {"detail": resp.text}
@@ -238,7 +243,9 @@ def create_chat_ui_app(
             params["incident_id"] = incident_id
         try:
             async with _client() as client:
-                resp = await client.get("/actions", params=params, timeout=10.0)
+                resp = await client.get(
+                    "/actions", params=params, headers=auth_headers, timeout=10.0
+                )
                 resp.raise_for_status()
                 data = resp.json()
                 return list(data) if isinstance(data, list) else []
@@ -252,7 +259,7 @@ def create_chat_ui_app(
             params["incident_id"] = incident_id
         try:
             async with _client() as client:
-                resp = await client.get("/audit", params=params, timeout=10.0)
+                resp = await client.get("/audit", params=params, headers=auth_headers, timeout=10.0)
                 resp.raise_for_status()
                 data = resp.json()
                 return list(data) if isinstance(data, list) else []

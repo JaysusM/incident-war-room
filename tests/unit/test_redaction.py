@@ -3,6 +3,7 @@
 from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.domain.models import (
     ActionRisk,
+    Citation,
     InvestigationReport,
     ProposedAction,
     build_idempotency_key,
@@ -81,3 +82,75 @@ def test_redaction_filter_scrubs_report_and_proposed_pr_actions() -> None:
     assert "topsecretvalue12345" not in str(scrubbed.proposed_actions[0].arguments["description"])
     assert scrubbed.proposed_actions[0].arguments["api_key"] == "[REDACTED]"
     assert scrubbed.proposed_actions[0].arguments["files"] == ["src/auth.py"]
+
+
+def test_redaction_filter_scrubs_pem_jwt_citations_and_preserves_code_expressions() -> None:
+    """Scrubs PEM keys, JWTs, citation URLs, and hardcoded literals without breaking PR code."""
+    redactor = RedactionFilter()
+    pem = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEowIBAAKCAQEAtestkeydata1234567890\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    jwt = (
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+        "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+    )
+    scrubbed_text = redactor.redact_text(f"Key:\n{pem}\nJWT: {jwt}")
+    assert "MIIEowIBAAKCAQEA" not in scrubbed_text
+    assert "[REDACTED_PRIVATE_KEY]" in scrubbed_text
+    assert jwt not in scrubbed_text
+    assert "[REDACTED_JWT]" in scrubbed_text
+
+    code = (
+        "import os\n"
+        'api_key = os.getenv("API_KEY")\n'
+        "password = config.password\n"
+        'hardcoded_password = "MyHardcodedSecret99!"\n'
+        'owner = "alice@example.com"\n'
+    )
+    action = ProposedAction(
+        action_id="act-code",
+        incident_id="inc-code",
+        tool_name="create_pull_request",
+        target_server="github",
+        risk=ActionRisk.WRITE,
+        description="Update client",
+        arguments={
+            "files": ["src/client.py"],
+            "file_changes": [{"path": "src/client.py", "content": code}],
+        },
+        idempotency_key=build_idempotency_key(
+            incident_id="inc-code",
+            target_server="github",
+            tool_name="create_pull_request",
+            arguments={"files": ["src/client.py"]},
+        ),
+    )
+    report = InvestigationReport(
+        incident_id="inc-code",
+        root_cause_summary="Checked logs",
+        confidence=0.9,
+        citations=[
+            Citation(
+                source="sentry",
+                identifier="alice@example.com",
+                url="https://sentry.io/issues/1/?token=secretToken999&env=prod",
+                verified=True,
+            )
+        ],
+        proposed_actions=[action],
+    )
+
+    scrubbed_report = redactor.redact_report(report)
+    assert scrubbed_report.citations[0].identifier == "[REDACTED_EMAIL]"
+    assert scrubbed_report.citations[0].url is not None
+    assert "secretToken999" not in scrubbed_report.citations[0].url
+    assert "&env=prod" in scrubbed_report.citations[0].url
+
+    scrubbed_code = str(scrubbed_report.proposed_actions[0].arguments["file_changes"][0]["content"])
+    assert 'api_key = os.getenv("API_KEY")' in scrubbed_code
+    assert "password = config.password" in scrubbed_code
+    assert "MyHardcodedSecret99!" not in scrubbed_code
+    assert "alice@example.com" not in scrubbed_code

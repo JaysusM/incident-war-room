@@ -63,16 +63,19 @@ async def test_demo_mcp_servers_expose_verified_readonly_and_blocked_write_tools
 async def test_demo_chat_ui_end_to_end_webhook_and_rbac_flow(tmp_path: Path) -> None:
     """Demo chat UI signs webhooks, triggers investigation, and enforces RBAC on decisions."""
     secret = "demo-webhook-secret"
+    api_token = "demo-api-token"
     settings = Settings(
         warroom_mode=RuntimeMode.OFFLINE,
         database_path=tmp_path / "demo.db",
         authorized_approvers="webhook:lead-dev",
         chat_webhook_secret=SecretStr(secret),
+        api_auth_token=SecretStr(api_token),
     )
     warroom_app = create_app(settings=settings, container=build_default_container(settings))
     chat_ui_app = create_chat_ui_app(
         warroom_url="http://warroom",
         webhook_secret=secret,
+        api_auth_token=api_token,
         http_transport=httpx.ASGITransport(app=warroom_app),
     )
 

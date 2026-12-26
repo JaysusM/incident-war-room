@@ -9,6 +9,7 @@ from typing import Any
 from pydantic_ai import Tool
 from pydantic_ai.toolsets import FunctionToolset
 
+from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.agent.schemas import ProgressReporter
 from incident_warroom.domain.errors import DomainPolicyError
 from incident_warroom.domain.models import ActionRisk, McpServerHealth
@@ -64,11 +65,13 @@ def build_readonly_toolset(
     latency_sink: dict[str, float],
     on_progress: ProgressReporter | None = None,
     max_tool_output_chars: int = 6_000,
+    redactor: RedactionFilter | None = None,
 ) -> FunctionToolset[None]:
     """Build a `pydantic-ai` `FunctionToolset` containing strictly verified READ MCP tools."""
     toolset: FunctionToolset[None] = FunctionToolset()
     seen_names: set[str] = set()
     call_counter = [0]
+    active_redactor = redactor or RedactionFilter()
 
     for descriptor in discovered.readonly_tools:
         if registry.policy.classify_discovered_tool(descriptor) is not ActionRisk.READ:
@@ -94,6 +97,7 @@ def build_readonly_toolset(
             on_progress=on_progress,
             call_counter=call_counter,
             max_tool_output_chars=max_tool_output_chars,
+            redactor=active_redactor,
         )
         toolset.add_tool(
             Tool.from_schema(
@@ -117,7 +121,10 @@ def _make_readonly_tool_caller(
     on_progress: ProgressReporter | None = None,
     call_counter: list[int] | None = None,
     max_tool_output_chars: int = 6_000,
+    redactor: RedactionFilter | None = None,
 ) -> Callable[..., Awaitable[dict[str, Any]]]:
+    active_redactor = redactor or RedactionFilter()
+
     async def _invoke(**kwargs: Any) -> dict[str, Any]:
         if call_counter is not None:
             call_counter[0] += 1
@@ -139,7 +146,8 @@ def _make_readonly_tool_caller(
             evidence_sink.setdefault(result.server, []).append(
                 {"tool": tool_name, "arguments": kwargs, "output": result.data}
             )
-            return truncate_tool_output(result.data, max_tool_output_chars)
+            scrubbed = active_redactor.redact_mapping(result.data)
+            return truncate_tool_output(scrubbed, max_tool_output_chars)
         return {
             "error": result.error or f"MCP tool '{server.value}:{tool_name}' failed.",
             "health": result.health.value,

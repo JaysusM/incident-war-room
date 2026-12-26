@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     # API server
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    api_auth_token: SecretStr | None = None
+    allow_unsigned_webhooks: bool = False
 
     # Persistence
     database_path: Path = Path("./data/incident_warroom.db")
@@ -132,6 +134,10 @@ class Settings(BaseSettings):
         "google_cloud_project",
         "google_cloud_location",
         "google_application_credentials",
+        "api_auth_token",
+        "github_webhook_secret",
+        "sentry_webhook_secret",
+        "chat_webhook_secret",
         mode="before",
     )
     @classmethod

@@ -2,7 +2,7 @@
 
 import fnmatch
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import Any, Final, cast
 
@@ -47,6 +47,12 @@ _SQL_FORBIDDEN_KEYWORDS = re.compile(
 _SQL_LINE_COMMENT = re.compile(r"--[^\n]*")
 _SQL_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 _SQL_STRING_LITERAL = re.compile(r"'(?:''|[^'])*'")
+_SQL_DOLLAR_LITERAL = re.compile(r"\$((?:[A-Za-z_][A-Za-z0-9_]*)?)\$.*?\$\1\$", re.DOTALL)
+
+# Candidate argument keys used by Database MCP servers for SQL queries.
+SQL_ARGUMENT_KEYS: Final[frozenset[str]] = frozenset(
+    {"query", "sql", "statement", "command", "sql_query", "raw_sql"}
+)
 
 
 def validate_readonly_sql(query: str) -> str:
@@ -60,7 +66,8 @@ def validate_readonly_sql(query: str) -> str:
         raise UnsafeQueryError("SQL query must not be empty.")
 
     without_comments = _SQL_LINE_COMMENT.sub(" ", _SQL_BLOCK_COMMENT.sub(" ", stripped)).strip()
-    without_literals = _SQL_STRING_LITERAL.sub("''", without_comments)
+    without_dollars = _SQL_DOLLAR_LITERAL.sub("''", without_comments)
+    without_literals = _SQL_STRING_LITERAL.sub("''", without_dollars)
     body = without_literals[:-1] if without_literals.endswith(";") else without_literals
 
     if ";" in body:
@@ -72,6 +79,13 @@ def validate_readonly_sql(query: str) -> str:
     if (match := _SQL_FORBIDDEN_KEYWORDS.search(body)) is not None:
         raise UnsafeQueryError(f"SQL keyword '{match.group(1).upper()}' is forbidden.")
     return stripped
+
+
+def validate_database_arguments(arguments: Mapping[str, Any]) -> None:
+    """Validate every SQL-bearing argument key (e.g. `query`, `sql`, `statement`) as read-only."""
+    for key, value in arguments.items():
+        if key.strip().lower() in SQL_ARGUMENT_KEYS and value is not None:
+            validate_readonly_sql(str(value))
 
 
 def validate_pr_paths(

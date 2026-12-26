@@ -16,6 +16,7 @@ from incident_warroom.domain.errors import (
 from incident_warroom.domain.guards import (
     PROTECTED_PATH_PATTERNS,
     extract_action_paths,
+    validate_database_arguments,
     validate_pr_paths,
     validate_readonly_sql,
 )
@@ -190,8 +191,8 @@ class AccessPolicy:
         )
 
         if effective_risk is ActionRisk.READ:
-            if normalized_server == "database" and "query" in action.arguments:
-                validate_readonly_sql(str(action.arguments["query"]))
+            if normalized_server == "database":
+                validate_database_arguments(action.arguments)
             return
 
         if (normalized_server, normalized_tool) not in self.allowed_write_tools:

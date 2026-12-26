@@ -6,7 +6,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from incident_warroom.domain.errors import ActionNotPermittedError
-from incident_warroom.domain.guards import validate_pr_paths, validate_readonly_sql
+from incident_warroom.domain.guards import (
+    validate_database_arguments,
+    validate_pr_paths,
+)
 from incident_warroom.domain.models import (
     ActionRisk,
     ApprovalStatus,
@@ -212,8 +215,8 @@ class McpRegistry:
             )
 
         payload = dict(arguments or {})
-        if server is McpServerName.DATABASE and "query" in payload:
-            validate_readonly_sql(str(payload["query"]))
+        if server is McpServerName.DATABASE:
+            validate_database_arguments(payload)
 
         provider = self._providers.get(server)
         if provider is None:

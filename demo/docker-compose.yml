@@ -61,6 +61,7 @@ services:
       DEMO_POSTGRES_ADMIN_DSN: "postgresql://postgres:demo_admin_password@postgres:5432/warroom_demo"
       DEMO_POSTGRES_READONLY_DSN: "postgresql://warroom_readonly:warroom_readonly_pass@postgres:5432/warroom_demo"
       CHAT_WEBHOOK_SECRET: "demo-webhook-secret"
+      API_AUTH_TOKEN: "demo-api-token"
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,6 +87,7 @@ services:
       # demo sandbox stays 100% isolated on the local web UI (`CHAT_ADAPTER=webhook`).
       API_HOST: "0.0.0.0"
       API_PORT: "8000"
+      API_AUTH_TOKEN: "demo-api-token"
       DATABASE_PATH: "/app/data/demo_warroom.db"
       AUTHORIZED_APPROVERS: "${DEMO_APPROVERS:-webhook:lead-dev}"
       CHAT_ADAPTER: "webhook"

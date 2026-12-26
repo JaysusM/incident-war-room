@@ -174,6 +174,7 @@ class TriageOrchestrator:
             latency_sink=latency_sink,
             on_progress=on_progress,
             max_tool_output_chars=self._max_tool_output_chars,
+            redactor=self._redactor,
         )
         initial_context = AggregatedContext(
             incident_id=event.event_id,
@@ -198,6 +199,7 @@ class TriageOrchestrator:
             initial_context,
             available_tools=discovered.readonly_tools,
             repo_graph_map=repo_graph_map,
+            redactor=self._redactor,
         )
         run_result, elapsed_ms = await self._execute_run(
             event=event,
@@ -240,7 +242,7 @@ class TriageOrchestrator:
         context: AggregatedContext,
     ) -> TriageResult:
         """Produce a grounded, redacted `InvestigationReport` and telemetry record for `event`."""
-        prompt = build_investigation_prompt(event, context)
+        prompt = build_investigation_prompt(event, context, redactor=self._redactor)
         run_result, elapsed_ms = await self._execute_run(
             event=event,
             prompt=prompt,

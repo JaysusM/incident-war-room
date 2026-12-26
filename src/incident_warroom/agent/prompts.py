@@ -1,10 +1,14 @@
 """System instructions and untrusted-data prompt builders for the investigation agent."""
 
 import json
+import re
 from typing import Final
 
+from incident_warroom.agent.redaction import RedactionFilter
 from incident_warroom.domain.models import IncidentEvent, McpToolDescriptor
 from incident_warroom.mcp.schemas import AggregatedContext
+
+_UNTRUSTED_TAG_RE = re.compile(r"<(/?untrusted_data)\b", re.IGNORECASE)
 
 SYSTEM_INSTRUCTIONS: Final[str] = (
     "You are an internal read-only bug investigation assistant. "
@@ -31,15 +35,23 @@ SYSTEM_INSTRUCTIONS: Final[str] = (
 )
 
 
+def _wrap_untrusted_data(source: str, content: str) -> str:
+    """Wrap `content` in `<untrusted_data>` while escaping embedded delimiter tags."""
+    escaped = _UNTRUSTED_TAG_RE.sub(r"&lt;\1", content)
+    return f'<untrusted_data source="{source}">\n{escaped}\n</untrusted_data>'
+
+
 def build_investigation_prompt(
     event: IncidentEvent,
     context: AggregatedContext,
     *,
     available_tools: list[McpToolDescriptor] | None = None,
     repo_graph_map: str | None = None,
+    redactor: RedactionFilter | None = None,
 ) -> str:
-    """Wrap untrusted event and MCP evidence payloads inside explicit data delimiters."""
-    event_block = json.dumps(
+    """Wrap redacted untrusted event and MCP evidence payloads inside escaped data delimiters."""
+    active_redactor = redactor or RedactionFilter()
+    event_payload = active_redactor.redact_mapping(
         {
             "event_id": event.event_id,
             "source": event.source.value,
@@ -48,17 +60,16 @@ def build_investigation_prompt(
             "title": event.title,
             "summary": event.summary,
             "raw_payload": event.raw_payload,
-        },
-        sort_keys=True,
-        default=str,
+        }
     )
+    event_block = json.dumps(event_payload, sort_keys=True, default=str)
     sections = [
         "Investigate the bug report below using only read-only MCP evidence and tools.",
-        f'<untrusted_data source="incident_event">\n{event_block}\n</untrusted_data>',
+        _wrap_untrusted_data("incident_event", event_block),
     ]
     if repo_graph_map:
         sections.append(
-            f'<untrusted_data source="repo_graph">\n{repo_graph_map}\n</untrusted_data>'
+            _wrap_untrusted_data("repo_graph", active_redactor.redact_text(repo_graph_map))
         )
     if available_tools:
         tool_list = ", ".join(f"{t.server}:{t.name}" for t in available_tools)
@@ -66,8 +77,9 @@ def build_investigation_prompt(
             f"Discovered read-only MCP tools you may call to gather evidence: {tool_list}"
         )
     for server_name, payload in sorted(context.evidence.items()):
-        serialized = json.dumps(payload, sort_keys=True, default=str)
-        sections.append(f'<untrusted_data source="{server_name}">\n{serialized}\n</untrusted_data>')
+        scrubbed_payload = active_redactor.redact_mapping(payload)
+        serialized = json.dumps(scrubbed_payload, sort_keys=True, default=str)
+        sections.append(_wrap_untrusted_data(server_name, serialized))
     if context.degraded_servers:
         sections.append(f"Degraded MCP sources: {', '.join(context.degraded_servers)}")
     if context.skipped_servers:

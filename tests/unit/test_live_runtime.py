@@ -716,6 +716,70 @@ async def test_llm_transient_retry_uses_single_retry_loop_without_sdk_multiplica
     assert all(ms.get("max_retries") == 0 for ms in seen_model_settings)
 
 
+async def test_readonly_toolset_redacts_secrets_before_returning_to_llm() -> None:
+    """MCP tool outputs containing secrets/emails are redacted before reaching the LLM."""
+    logs = OfflineFakeMcpServer(
+        McpServerName.SERVER_LOGS,
+        tools=[
+            McpToolDescriptor(
+                server="server_logs",
+                name="query_logs",
+                description="Query logs",
+                input_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+                read_only_hint=True,
+            )
+        ],
+        fixture_data={
+            "tools": {
+                "query_logs": {
+                    "trace_id": "trace-abc-123",
+                    "message": (
+                        "Failed for alice@example.com with Bearer secretToken12345 "
+                        "dsn=postgresql://admin:pw@db/prod"
+                    ),
+                }
+            }
+        },
+    )
+    registry = McpRegistry({McpServerName.SERVER_LOGS: logs})
+    observed_tool_returns: list[str] = []
+
+    def _model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart("server_logs__query_logs", {"query": "500"})])
+        for msg in messages:
+            for part in msg.parts:
+                content = getattr(part, "content", None)
+                if content is not None:
+                    observed_tool_returns.append(str(content))
+        output_tool = info.output_tools[0].name
+        draft = AgentInvestigationDraft(
+            root_cause_summary="Observed trace-abc-123",
+            non_technical_summary="Issue identified.",
+            technical_report="Found trace-abc-123 in logs.",
+            confidence=0.9,
+            citations=[DraftCitation(source="server_logs", identifier="trace-abc-123")],
+        )
+        return ModelResponse(parts=[ToolCallPart(output_tool, draft.model_dump())])
+
+    orchestrator = TriageOrchestrator(model=FunctionModel(_model, model_name="test-redaction"))
+    event = IncidentEvent(
+        event_id="inc-llm-redact",
+        source=IncidentSource.CHAT,
+        title="Checkout 500",
+        summary="Investigate logs",
+        service="checkout",
+    )
+
+    result = await orchestrator.investigate_with_discovery(event, registry)
+    joined_returns = "\n".join(observed_tool_returns)
+    assert "trace-abc-123" in joined_returns
+    assert "alice@example.com" not in joined_returns
+    assert "secretToken12345" not in joined_returns
+    assert "admin:pw" not in joined_returns
+    assert result.report.citations[0].verified is True
+
+
 async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_draft_pr() -> None:
     """Approved live GitHub PR runs create_branch -> push_files -> create_pull_request(draft)."""
 
