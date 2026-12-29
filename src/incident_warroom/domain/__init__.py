@@ -2,6 +2,7 @@
 
 from incident_warroom.domain.approval_service import ActionExecutor, ApprovalGateService
 from incident_warroom.domain.errors import (
+    ActionExpiredError,
     ActionNotFoundError,
     ActionNotPermittedError,
     DomainPolicyError,
@@ -48,6 +49,7 @@ __all__ = [
     "VALID_APPROVAL_TRANSITIONS",
     "AccessPolicy",
     "ActionExecutor",
+    "ActionExpiredError",
     "ActionNotFoundError",
     "ActionNotPermittedError",
     "ActionRisk",

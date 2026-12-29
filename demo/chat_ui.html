@@ -1571,6 +1571,10 @@
             <span class="source-nav-label"><span class="dot ok"></span>Audit &amp; Approvals</span>
             <span class="source-nav-meta" id="side-audit-count">0</span>
           </button>
+          <button type="button" class="source-nav-btn" id="side-nav-metrics" onclick="switchView('metrics')">
+            <span class="source-nav-label"><span class="dot ok"></span>Prometheus Metrics</span>
+            <span class="source-nav-meta" id="side-metrics-count">0</span>
+          </button>
         </div>
       </section>
 
@@ -1610,6 +1614,9 @@
             </button>
             <button type="button" class="view-tab" role="tab" id="nav-audit" aria-selected="false" onclick="switchView('audit')">
               Audit <span class="tab-badge" id="nav-audit-badge">0</span>
+            </button>
+            <button type="button" class="view-tab" role="tab" id="nav-metrics" aria-selected="false" onclick="switchView('metrics')">
+              Metrics <span class="tab-badge" id="nav-metrics-badge">0</span>
             </button>
           </nav>
         </div>
@@ -1925,6 +1932,63 @@
           </div>
         </div>
       </section>
+
+      <!-- VIEW 6: PROMETHEUS METRICS -->
+      <section class="view-pane" id="view-metrics" hidden>
+        <div class="explorer-scroll">
+          <div class="explorer-inner">
+            <div class="explorer-header">
+              <div>
+                <h2>Prometheus Metrics</h2>
+                <p>
+                  Live scrape from Warroom's authenticated <code>GET /metrics</code> endpoint
+                  (standard Prometheus <code>0.0.4</code> text exposition format).
+                </p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <a class="btn btn-sm" href="/api/metrics" target="_blank" rel="noreferrer">Raw /metrics</a>
+                <button type="button" class="btn btn-sm" onclick="loadMetrics()">Refresh</button>
+              </div>
+            </div>
+
+            <div class="steps-grid" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
+              <div class="step-item">
+                <strong>Investigations</strong>
+                <span id="metric-investigations" style="font-size:20px; font-weight:700; color:var(--ink); font-variant-numeric:tabular-nums;">0</span>
+              </div>
+              <div class="step-item">
+                <strong>Avg Duration</strong>
+                <span id="metric-avg-latency" style="font-size:20px; font-weight:700; color:var(--ink); font-variant-numeric:tabular-nums;">—</span>
+              </div>
+              <div class="step-item">
+                <strong>LLM Tokens &amp; Spend</strong>
+                <span id="metric-llm-usage" style="font-size:15px; font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums;">0 tokens · $0.0000</span>
+              </div>
+              <div class="step-item">
+                <strong>Background Jobs</strong>
+                <span id="metric-bg-jobs" style="font-size:20px; font-weight:700; color:var(--ink); font-variant-numeric:tabular-nums;">0</span>
+              </div>
+            </div>
+
+            <div class="surface-box">
+              <div class="surface-box-head">
+                <span class="surface-box-title">MCP FailureCutoff States &amp; Action Outcomes</span>
+              </div>
+              <div id="metric-badges" style="padding:14px 16px; display:flex; flex-wrap:wrap; gap:8px;">
+                <span class="empty-small">No metrics recorded yet. Run a scenario in Chat to populate counters.</span>
+              </div>
+            </div>
+
+            <div class="surface-box">
+              <div class="surface-box-head">
+                <span class="surface-box-title">Raw Exposition (<code>GET /metrics</code>)</span>
+                <span class="empty-small">text/plain; version=0.0.4</span>
+              </div>
+              <pre id="metrics-raw" style="margin:0; padding:14px 16px; font-family:var(--font-mono); font-size:12px; line-height:1.5; background:#0f172a; color:#e2e8f0; overflow-x:auto;">Loading metrics...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -2147,7 +2211,7 @@
 
     function switchView(view) {
       currentView = view;
-      const views = ["chat", "logs", "postgres", "repo", "audit"];
+      const views = ["chat", "logs", "postgres", "repo", "audit", "metrics"];
       views.forEach((name) => {
         document.getElementById(`view-${name}`).hidden = name !== view;
         document.getElementById(`nav-${name}`).setAttribute("aria-selected", String(name === view));
@@ -2165,6 +2229,7 @@
       if (view === "postgres" && !pgData) loadPostgres();
       if (view === "repo" && !repoData) loadRepo();
       if (view === "audit") loadAudit();
+      if (view === "metrics") loadMetrics();
     }
 
     function prefillChat(promptText) {
@@ -2607,6 +2672,76 @@
         : `<tr><td colspan="6" class="empty-small" style="padding:16px;">No audit events recorded yet.</td></tr>`;
     }
 
+    /* ---------------- PROMETHEUS METRICS ---------------- */
+    function parsePrometheusLines(rawText) {
+      const samples = [];
+      for (const rawLine of rawText.split("\n")) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const match = line.match(/^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/);
+        if (!match) continue;
+        const labels = {};
+        if (match[2]) {
+          for (const pair of match[2].matchAll(/([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"/g)) {
+            labels[pair[1]] = pair[2];
+          }
+        }
+        samples.push({ name: match[1], labels, value: Number(match[3]) });
+      }
+      return samples;
+    }
+
+    async function loadMetrics() {
+      try {
+        const res = await fetch("/api/metrics");
+        const rawText = res.ok ? await res.text() : "# Failed to fetch /api/metrics";
+        const pre = document.getElementById("metrics-raw");
+        if (pre) pre.textContent = rawText;
+
+        const samples = parsePrometheusLines(rawText);
+        let invTotal = 0;
+        let durSum = 0;
+        let durCount = 0;
+        let tokensTotal = 0;
+        let costTotal = 0;
+        let bgJobs = 0;
+        const badges = [];
+        const cutoffNames = { 0: "CLOSED", 1: "OPEN", 2: "HALF_OPEN" };
+
+        for (const s of samples) {
+          if (s.name === "warroom_investigations_total") invTotal += s.value;
+          else if (s.name === "warroom_investigation_duration_seconds_sum") durSum = s.value;
+          else if (s.name === "warroom_investigation_duration_seconds_count") durCount = s.value;
+          else if (s.name === "warroom_llm_tokens_total") tokensTotal += s.value;
+          else if (s.name === "warroom_llm_estimated_cost_usd_total") costTotal += s.value;
+          else if (s.name === "warroom_active_background_jobs") bgJobs = s.value;
+          else if (s.name === "warroom_mcp_cutoff_state") {
+            const st = cutoffNames[s.value] || String(s.value);
+            const cls = s.value === 0 ? "executed" : "failed";
+            badges.push(`<span class="state-pill ${cls}">${escapeHtml(s.labels.server || "mcp")} cutoff: ${st}</span>`);
+          } else if (s.name === "warroom_actions_total") {
+            const ev = s.labels.event || "action";
+            const cls = ev === "executed" ? "executed" : (ev === "denied" || ev === "failed" || ev === "expired") ? "failed" : "";
+            badges.push(`<span class="state-pill ${cls}">${escapeHtml(ev)}: ${s.value}</span>`);
+          }
+        }
+
+        document.getElementById("nav-metrics-badge").textContent = String(invTotal);
+        document.getElementById("side-metrics-count").textContent = String(invTotal);
+        document.getElementById("metric-investigations").textContent = String(invTotal);
+        document.getElementById("metric-avg-latency").textContent = durCount > 0 ? `${(durSum / durCount).toFixed(2)}s` : "—";
+        document.getElementById("metric-llm-usage").textContent = `${tokensTotal.toLocaleString()} tok · $${costTotal.toFixed(4)}`;
+        document.getElementById("metric-bg-jobs").textContent = String(bgJobs);
+
+        const badgeBox = document.getElementById("metric-badges");
+        badgeBox.innerHTML = badges.length
+          ? badges.join("")
+          : '<span class="empty-small">No metrics recorded yet. Run a scenario in Chat to populate counters.</span>';
+      } catch (_err) {
+        // Non-blocking refresh
+      }
+    }
+
     /* ---------------- CHAT & APPROVALS ---------------- */
     function runScenario(key) {
       switchView("chat");
@@ -2691,6 +2826,7 @@
         }
         renderReportRow(botRow, data);
         loadAudit();
+        loadMetrics();
       } catch (err) {
         botRow.innerHTML = `
           <div class="msg-meta">Incident Warroom &middot; connection error</div>
@@ -2850,6 +2986,7 @@
           feedback.textContent = `Denied (${res.status}): ${detail}${hint}`;
           buttons.forEach((b) => { b.disabled = false; });
           loadAudit();
+          loadMetrics();
           return;
         }
 
@@ -2857,6 +2994,7 @@
         pill.className = `state-pill ${status}`;
         pill.textContent = status.toUpperCase();
         loadAudit();
+        loadMetrics();
 
         if (status === "executed") {
           await refreshPrs();
@@ -2912,9 +3050,10 @@
     loadPostgres();
     loadRepo();
     loadAudit();
+    loadMetrics();
 
     const initialHash = window.location.hash.replace(/^#/, "");
-    if (["chat", "logs", "postgres", "repo", "audit"].includes(initialHash)) {
+    if (["chat", "logs", "postgres", "repo", "audit", "metrics"].includes(initialHash)) {
       switchView(initialHash);
     }
   </script>

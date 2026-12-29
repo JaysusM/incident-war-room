@@ -1,12 +1,18 @@
 """HTTP request and response Pydantic schemas for the FastAPI layer."""
 
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from incident_warroom.agent.schemas import TriageTelemetry
 from incident_warroom.config import RuntimeMode
-from incident_warroom.domain.models import InvestigationReport, McpServerHealth, NonBlankStr
+from incident_warroom.domain.models import (
+    InvestigationReport,
+    McpServerHealth,
+    NonBlankStr,
+    UtcDatetime,
+)
 
 
 class HealthResponse(BaseModel):
@@ -57,6 +63,27 @@ class ActionDecisionRequest(BaseModel):
     callback_id: str | None = None
 
 
+class ActionReconcileRequest(BaseModel):
+    """Authorized operator request reconciling a stale `APPROVED` action after a crash."""
+
+    model_config = ConfigDict(frozen=True)
+
+    actor: NonBlankStr
+    outcome: Literal["executed", "failed"]
+    result_url: str | None = None
+    error_message: str | None = None
+    reason: str = ""
+
+
+class ExpireStaleActionsResponse(BaseModel):
+    """Summary returned when sweeping expired `PENDING` actions."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expired_count: int
+    expired_action_ids: list[str] = Field(default_factory=list)
+
+
 class InvestigationResponse(BaseModel):
     """Structured response returned after running an investigation pipeline."""
 
@@ -67,3 +94,26 @@ class InvestigationResponse(BaseModel):
     server_health: dict[str, McpServerHealth] = Field(default_factory=dict)
     pending_action_ids: list[str] = Field(default_factory=list)
     telemetry: TriageTelemetry
+
+
+class InvestigationJobStatus(StrEnum):
+    """Lifecycle states for an asynchronously queued investigation job."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class InvestigationJobResponse(BaseModel):
+    """Status record for async `202 Accepted` webhook jobs and `GET /investigations/{id}`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    incident_id: str
+    status: InvestigationJobStatus
+    poll_url: str
+    created_at: UtcDatetime
+    completed_at: UtcDatetime | None = None
+    result: InvestigationResponse | None = None
+    error: str | None = None

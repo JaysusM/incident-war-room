@@ -4,12 +4,17 @@ All notable changes to `incident-warroom` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Async Webhook Execution (`202 Accepted`) & Job Polling:** Added `?async=true`, `Prefer: respond-async`, and `WEBHOOKS_ASYNC_DEFAULT=true` support on `/investigations` and `/webhooks/*`, backed by idempotent background tasks and `GET /investigations/{incident_id}` status polling.
+- **Prometheus Metrics (`GET /metrics`) & Demo Dashboard:** Added zero-dependency `MetricsCollector` exposing investigation counts/durations, LLM token/USD spend, MCP health observations, live `FailureCutoff` gauges, action outcomes, and active background jobs, plus a live Prometheus Metrics tab (`GET /api/metrics`) in the Docker Compose demo UI.
+- **Pending Action TTL & Crash Reconciliation (`0003_add_action_expires_at`):** Added `ApprovalStatus.EXPIRED`, `ACTION_TTL_SECONDS` (default 24h), `ActionExpiredError` (`HTTP 410 Gone`), startup & on-demand expiration sweeps (`POST /actions/expire-stale`), `?status=` filtering on `GET /actions`, and authorized stale-`APPROVED` reconciliation (`POST /actions/{action_id}/reconcile`).
 
 ### Changed
-- Added explicit `Field(description=...)` metadata on `DraftCitation` / `AgentInvestigationDraft.citations` and positive prompt instructions so live LLMs reliably emit structured citations.
-- Enhanced `CitationVerifier` to normalize tool-qualified sources (`server:tool` / `server__tool`) and `path:line` / `#Lline` file path suffixes.
-- Hardened `.dockerignore` with `.env.*`, `*.db*`, `*.pem`, and `*.key` exclusions, and replaced personal repo slug examples in unit tests with generic `acme/web-portal`.
+- **Modularized API Composition Root:** Split `api/container.py` into focused `api/repo_resolver.py`, `api/jobs.py`, and `api/investigation_runner.py` modules.
+- **Live Structured Citations & Normalization:** Added explicit `Field(description=...)` metadata on `DraftCitation` / `AgentInvestigationDraft.citations` and positive prompt instructions so live LLMs reliably emit structured citations, and enhanced `CitationVerifier` to normalize tool-qualified sources (`server:tool` / `server__tool`) and `path:line` / `#Lline` file path suffixes.
+- **Docs & Hardening:** Updated `README.md` with badges and a refreshed `1280×847` live sandbox walkthrough (`docs/assets/demo.gif`) covering verified citations and Prometheus metrics; hardened `.dockerignore` with `.env.*`, `*.db*`, `*.pem`, and `*.key` exclusions, and replaced personal repo slug examples in unit tests with generic `acme/web-portal`.
 
 ## [1.1.0] - 2026-12-26
 

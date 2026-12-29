@@ -47,9 +47,11 @@ class Settings(BaseSettings):
     api_port: int = 8000
     api_auth_token: SecretStr | None = None
     allow_unsigned_webhooks: bool = False
+    webhooks_async_default: bool = False
 
-    # Persistence
+    # Persistence & approval lifecycle
     database_path: Path = Path("./data/incident_warroom.db")
+    action_ttl_seconds: float = Field(default=86_400.0, ge=0.0)
 
     # Server-side Human-in-the-Loop RBAC allowlist (comma-separated actor IDs)
     authorized_approvers: str = Field(default="")

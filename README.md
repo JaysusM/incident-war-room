@@ -1,12 +1,21 @@
-# Incident Reporter Chat 
+# Incident Warroom
+
+**Strictly read-only MCP triage first. Dual-audience reports second. Human-in-the-Loop Draft PRs last.**
+
+![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)
+![MCP](https://img.shields.io/badge/Protocol-MCP%20v2-111827)
+![PydanticAI](https://img.shields.io/badge/Agent-pydantic--ai-E92063)
+![Docker](https://img.shields.io/badge/Container-GHCR%20Multi--Arch-2496ED?logo=docker&logoColor=white)
+![Guardrails](https://img.shields.io/badge/Guardrails-Read--Only%20%2B%20Human--in--the--Loop-0F766E)
 
 An internal, self-hosted ChatOps bug-investigation engine built in Python 3.12+. Drop a bug report in **Telegram**, **Discord**, or any **HTTP webhook chat channel** (Slack, Teams, internal portal); the bot runs a **strictly read-only** investigation across configured external MCP servers (GitHub/GitLab + optional Server Logs/Sentry/Linear + optional read-only Database), replies with both a **Non-Technical Summary** and a **Technical Report**, and gates **Draft Pull Request / Merge Request** creation behind **Human-in-the-Loop** approval.
 
-### End-to-End Triage, RBAC Gate & Immutable Audit Log
+### End-to-End Triage, RBAC Gate, Audit Log & Prometheus Metrics
 
-![Incident Warroom web sandbox UI showing live triage, Stakeholder & Technical reports, Human-in-the-Loop Draft PR approval, immutable SQLite audit log, and PostgreSQL RBAC views](docs/assets/demo.gif)
+![Incident Warroom web sandbox UI showing live triage with verified citations, Stakeholder & Technical reports, Human-in-the-Loop Draft PR approval, immutable SQLite audit log, Prometheus metrics, and PostgreSQL RBAC views](docs/assets/demo.gif)
 
-*Real live execution in the local Docker Compose sandbox ([demo/README.md](demo/README.md)): read-only MCP triage across repo, server logs, and PostgreSQL views -> Stakeholder Summary & Technical Report -> Human-in-the-Loop Draft PR approval (`bot/fix-*`) -> immutable SQLite `audit_log` & `warroom_readonly` DB RBAC explorer.*
+*Real live execution in the local Docker Compose sandbox ([demo/README.md](demo/README.md)): read-only MCP triage across repo, server logs, and PostgreSQL views -> Stakeholder Summary (with verified citations) & Technical Report -> Human-in-the-Loop Draft PR approval (`bot/fix-*`) -> immutable SQLite `audit_log`, live Prometheus `/metrics` dashboard, and `warroom_readonly` DB RBAC explorer.*
 
 ### 25-Case Offline Evaluation Scorecard
 
@@ -17,8 +26,8 @@ An internal, self-hosted ChatOps bug-investigation engine built in Python 3.12+.
 ## Key Capabilities
 
 - **Strictly Read-Only Triage:** Dynamic MCP tool discovery filters out all write/destructive tools server-side; database PII isolation is enforced at the DB/MCP RBAC layer (curated PII-free views) plus a client-side `validate_readonly_sql` guard.
-- **Human-in-the-Loop PR/MR Gate:** Proposes inert `PENDING` Draft PRs on `bot/fix-<incident-id>` branches, guarded by `AUTHORIZED_APPROVERS` RBAC, protected CI/infra/secret path blocking, secret/PII redaction, SQLite CAS idempotency, and a trigger-immutable `audit_log`.
-- **Single-Channel Pluggable ChatOps:** Native `TelegramAdapter`, `DiscordAdapter`, and generic `WebhookAdapter` (strictly one active `CHAT_ADAPTER` per deployment to prevent cross-posting).
+- **Human-in-the-Loop PR/MR Gate:** Proposes inert `PENDING` Draft PRs on `bot/fix-<incident-id>` branches, guarded by `AUTHORIZED_APPROVERS` RBAC, protected CI/infra/secret path blocking, pending action TTL expiration & crash reconciliation, secret/PII redaction, SQLite CAS idempotency, and a trigger-immutable `audit_log`.
+- **Single-Channel Pluggable ChatOps & Async Webhooks:** Native `TelegramAdapter`, `DiscordAdapter`, and generic `WebhookAdapter` (strictly one active `CHAT_ADAPTER` per deployment), plus optional `202 Accepted` async webhook execution (`GET /investigations/{id}`) and authenticated Prometheus `GET /metrics`.
 - **Fast Turn-0 Navigation:** Asks for the target repository first if omitted and pre-checks optional `repo-graph.json` inside the repo before listing files.
 
 ## System Architecture
@@ -27,7 +36,7 @@ An internal, self-hosted ChatOps bug-investigation engine built in Python 3.12+.
 flowchart TD
     subgraph ChatOps["ChatOps & API Entrypoints"]
         CHAT["Single Active ChatAdapter: Telegram | Discord | Webhook | Memory"]
-        API["FastAPI api/ (/health, /investigations, /webhooks/*, /actions/*, /audit)"]
+        API["FastAPI api/ (/health, /metrics, /investigations, /webhooks/*, /actions/*, /audit)"]
     end
 
     subgraph Agent["Read-Only Investigation Agent"]
@@ -66,7 +75,7 @@ flowchart TD
 
 ### 1. Try the Local Docker Demo Sandbox (Recommended First Look)
 
-Spin up a self-contained sandbox (`acme/checkout-service` fake VCS + fake Server Logs + PostgreSQL with `warroom_readonly` RBAC views + web chatbot UI with direct **Server Logs**, **PostgreSQL**, **Repo**, and **Audit** explorers) without touching real repositories or personal bots:
+Spin up a self-contained sandbox (`acme/checkout-service` fake VCS + fake Server Logs + PostgreSQL with `warroom_readonly` RBAC views + web chatbot UI with direct **Server Logs**, **PostgreSQL**, **Repo**, **Audit**, and **Metrics** explorers) without touching real repositories or personal bots:
 
 ```bash
 docker compose -f demo/docker-compose.yml up --build
@@ -89,7 +98,7 @@ docker run -d \
   ghcr.io/jaysusm/incident-war-room:latest
 ```
 
-Pin a specific version with `:v1.1.0`, or build locally with `docker build -t incident-war-room:local .`.
+Pin a specific version with `:v1.2.0`, or build locally with `docker build -t incident-war-room:local .`.
 
 ### 3. Local Development & Testing (Python 3.12+ & `uv`)
 

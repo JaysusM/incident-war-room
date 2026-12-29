@@ -131,6 +131,15 @@ async def test_demo_chat_ui_end_to_end_webhook_and_rbac_flow(tmp_path: Path) -> 
         assert "approval_denied" in audit_events
         assert "action_executed" in audit_events
 
+        metrics_resp = await client.get("/api/metrics")
+        assert metrics_resp.status_code == 200
+        assert "text/plain" in metrics_resp.headers["content-type"]
+        assert (
+            'warroom_investigations_total{outcome="completed",source="chat"} 1' in metrics_resp.text
+        )
+        assert 'warroom_actions_total{event="denied"} 1' in metrics_resp.text
+        assert 'warroom_actions_total{event="executed"} 1' in metrics_resp.text
+
 
 async def test_demo_chat_ui_direct_non_mcp_inspectors_and_sql_guard() -> None:
     """Direct UI inspectors expose raw logs, repo source, and Postgres RBAC without MCP."""

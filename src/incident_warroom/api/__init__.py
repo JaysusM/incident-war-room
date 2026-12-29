@@ -6,8 +6,12 @@ from incident_warroom.api.app import create_app
 from incident_warroom.api.container import AppContainer
 from incident_warroom.api.schemas import (
     ActionDecisionRequest,
+    ActionReconcileRequest,
     ChatWebhookRequest,
+    ExpireStaleActionsResponse,
     HealthResponse,
+    InvestigationJobResponse,
+    InvestigationJobStatus,
     InvestigationResponse,
     ManualInvestigationRequest,
 )
@@ -21,9 +25,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ActionDecisionRequest",
+    "ActionReconcileRequest",
     "AppContainer",
     "ChatWebhookRequest",
+    "ExpireStaleActionsResponse",
     "HealthResponse",
+    "InvestigationJobResponse",
+    "InvestigationJobStatus",
     "InvestigationResponse",
     "ManualInvestigationRequest",
     "app",

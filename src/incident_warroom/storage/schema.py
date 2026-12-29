@@ -18,6 +18,7 @@ proposed_actions = Table(
     Column("status", String(32), nullable=False),
     Column("result_url", Text, nullable=True),
     Column("error_message", Text, nullable=True),
+    Column("expires_at", String(64), nullable=True),
     Column("created_at", String(64), nullable=False),
     Column("updated_at", String(64), nullable=False),
 )

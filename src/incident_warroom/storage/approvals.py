@@ -73,6 +73,7 @@ class SqliteActionStore:
                 status=action.status.value,
                 result_url=action.result_url,
                 error_message=action.error_message,
+                expires_at=None if action.expires_at is None else action.expires_at.isoformat(),
                 created_at=now_iso,
                 updated_at=now_iso,
             )
@@ -228,6 +229,7 @@ class SqliteActionStore:
     def _row_to_action(row: aiosqlite.Row) -> ProposedAction:
         raw_result_url = row["result_url"]
         raw_error_message = row["error_message"]
+        raw_expires_at = row["expires_at"]
         return ProposedAction(
             action_id=str(row["action_id"]),
             incident_id=str(row["incident_id"]),
@@ -242,4 +244,7 @@ class SqliteActionStore:
             status=ApprovalStatus(str(row["status"])),
             result_url=None if raw_result_url is None else str(raw_result_url),
             error_message=None if raw_error_message is None else str(raw_error_message),
+            expires_at=None
+            if raw_expires_at is None
+            else datetime.fromisoformat(str(raw_expires_at)),
         )

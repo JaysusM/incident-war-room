@@ -1,6 +1,7 @@
 """Unit tests for `ApprovalGateService` coordinating policy, store, and executor."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 
 from incident_warroom.adapters.base import ApprovalCallback, ApprovalHandler
 from incident_warroom.domain.approval_service import ApprovalGateService
+from incident_warroom.domain.errors import ActionExpiredError
 from incident_warroom.domain.models import (
     ActionRisk,
     ApprovalStatus,
@@ -338,3 +340,107 @@ async def test_policy_denial_raises_specific_error_not_unauthorized(tmp_path: Pa
     assert executed == []
     audit = await store.list_audit_entries("inc-sec")
     assert [e.event_type for e in audit].count("approval_denied") == 2
+
+
+async def test_pending_action_expires_past_ttl_on_decision_and_sweep(tmp_path: Path) -> None:
+    """Expired `PENDING` actions reject approve/dismiss with `ActionExpiredError` and sweep."""
+    store = SqliteApprovalStore(tmp_path / "ttl.db")
+    await store.initialize()
+    executed: list[str] = []
+    now = [datetime(2026, 12, 29, 12, 0, 0, tzinfo=UTC)]
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        executed.append(action.action_id)
+        return {"ok": True}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+        action_ttl_seconds=300.0,
+        clock=lambda: now[0],
+    )
+
+    first = await service.propose_action(_make_action(action_id="act-ttl-1", incident_id="inc-t1"))
+    assert first.expires_at == now[0] + timedelta(seconds=300)
+
+    # Advance past TTL -> approve transitions PENDING -> EXPIRED and executes zero writes.
+    now[0] += timedelta(seconds=301)
+    with pytest.raises(ActionExpiredError):
+        await service.approve(first.action_id, actor="discord:alice")
+    assert executed == []
+
+    reloaded = await store.get_action(first.action_id)
+    assert reloaded is not None and reloaded.status is ApprovalStatus.EXPIRED
+    audit = await store.list_audit_entries("inc-t1")
+    assert [e.event_type for e in audit] == ["action_enqueued", "action_expired"]
+
+    # Enqueue two more actions: expire one, keep the other fresh, and sweep.
+    stale = await service.propose_action(_make_action(action_id="act-ttl-2", incident_id="inc-t2"))
+    now[0] += timedelta(seconds=250)
+    fresh = await service.propose_action(_make_action(action_id="act-ttl-3", incident_id="inc-t3"))
+    now[0] += timedelta(seconds=100)
+
+    swept = await service.expire_stale_pending_actions()
+    assert [a.action_id for a in swept] == [stale.action_id]
+    fresh_reloaded = await store.get_action(fresh.action_id)
+    assert fresh_reloaded is not None and fresh_reloaded.status is ApprovalStatus.PENDING
+
+
+async def test_reconcile_approved_action_enforces_rbac_and_cas(tmp_path: Path) -> None:
+    """Authorized operator can reconcile stale `APPROVED` actions; unauthorized actors are 403."""
+    store = SqliteApprovalStore(tmp_path / "reconcile.db")
+    await store.initialize()
+
+    async def executor(action: ProposedAction) -> dict[str, Any]:
+        return {"ok": True, "id": action.action_id}
+
+    service = ApprovalGateService(
+        policy=AccessPolicy(["discord:alice"]),
+        store=store,
+        executor=executor,
+    )
+    action = await service.propose_action(_make_action(action_id="act-stuck", incident_id="inc-r1"))
+
+    # Simulate a crash right after transitioning PENDING -> APPROVED.
+    await store.transition_action(
+        action.action_id,
+        expected_status=ApprovalStatus.PENDING,
+        new_status=ApprovalStatus.APPROVED,
+        actor="discord:alice",
+    )
+
+    with pytest.raises(UnauthorizedApproverError):
+        await service.reconcile_approved_action(
+            action.action_id,
+            actor="discord:mallory",
+            outcome="failed",
+            reason="Unauthorized attempt",
+        )
+
+    reconciled = await service.reconcile_approved_action(
+        action.action_id,
+        actor="discord:alice",
+        outcome="executed",
+        result_url="https://github.com/org/repo/pull/55",
+        reason="Verified PR was created before container restart",
+    )
+    assert reconciled.status is ApprovalStatus.EXECUTED
+    assert reconciled.result_url == "https://github.com/org/repo/pull/55"
+
+    # Reconciling a terminal action fails with InvalidStateTransitionError.
+    with pytest.raises(InvalidStateTransitionError):
+        await service.reconcile_approved_action(
+            action.action_id,
+            actor="discord:alice",
+            outcome="failed",
+        )
+
+    audit = await store.list_audit_entries("inc-r1")
+    assert [e.event_type for e in audit] == [
+        "action_enqueued",
+        "action_approved",
+        "reconcile_denied",
+        "action_executed",
+    ]
+    assert audit[-1].detail["reconciled"] is True

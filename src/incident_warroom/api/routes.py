@@ -3,10 +3,10 @@
 import hmac
 import json
 import uuid
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import SecretStr, ValidationError
 
 from incident_warroom import __version__
@@ -14,8 +14,11 @@ from incident_warroom.agent.errors import InvestigationRunError
 from incident_warroom.api.container import AppContainer, inbound_message_to_event
 from incident_warroom.api.schemas import (
     ActionDecisionRequest,
+    ActionReconcileRequest,
     ChatWebhookRequest,
+    ExpireStaleActionsResponse,
     HealthResponse,
+    InvestigationJobResponse,
     InvestigationResponse,
     ManualInvestigationRequest,
 )
@@ -28,6 +31,7 @@ from incident_warroom.api.webhooks import (
 )
 from incident_warroom.config import RuntimeMode, Settings
 from incident_warroom.domain.errors import (
+    ActionExpiredError,
     ActionNotFoundError,
     ActionNotPermittedError,
     InvalidStateTransitionError,
@@ -36,11 +40,13 @@ from incident_warroom.domain.errors import (
 )
 from incident_warroom.domain.models import (
     ApprovalCallback,
+    ApprovalStatus,
     AuditEntry,
     IncidentEvent,
     ProposedAction,
 )
 from incident_warroom.mcp.errors import McpToolDiscoveryError
+from incident_warroom.metrics import PROMETHEUS_CONTENT_TYPE
 
 
 def _parse_json_dict(body: bytes) -> dict[str, Any]:
@@ -145,6 +151,28 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
                 },
             ) from exc
 
+    def _wants_async(request: Request, async_param: bool | None) -> bool:
+        if async_param is not None:
+            return async_param
+        prefer = request.headers.get("Prefer", "").lower()
+        if "respond-async" in prefer:
+            return True
+        return settings.webhooks_async_default
+
+    async def _dispatch_investigation(
+        event: IncidentEvent,
+        *,
+        run_async: bool,
+    ) -> InvestigationResponse | JSONResponse:
+        if run_async:
+            await container.ensure_initialized()
+            job = container.submit_investigation(event)
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content=job.model_dump(mode="json"),
+            )
+        return await _run_or_503(event)
+
     @router.get("/health", response_model=HealthResponse, tags=["system"])
     async def health() -> HealthResponse:
         """Return service liveness, version, and active runtime mode."""
@@ -155,23 +183,58 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             mode=settings.warroom_mode,
         )
 
+    @router.get("/metrics", dependencies=protected, tags=["system"])
+    async def metrics() -> PlainTextResponse:
+        """Return Prometheus text exposition metrics for investigations, LLM spend, and MCPs."""
+        return PlainTextResponse(
+            content=container.render_prometheus_metrics(),
+            media_type=PROMETHEUS_CONTENT_TYPE,
+        )
+
     @router.post(
         "/investigations",
-        response_model=InvestigationResponse,
+        response_model=None,
         dependencies=protected,
         tags=["investigations"],
     )
-    async def create_investigation(payload: ManualInvestigationRequest) -> InvestigationResponse:
-        """Run a read-only bug investigation from a direct API request."""
+    async def create_investigation(
+        payload: ManualInvestigationRequest,
+        request: Request,
+        async_mode: Annotated[bool | None, Query(alias="async")] = None,
+    ) -> InvestigationResponse | JSONResponse:
+        """Run a read-only bug investigation synchronously (200) or asynchronously (202)."""
         event = normalize_manual_investigation(payload)
-        return await _run_or_503(event)
+        return await _dispatch_investigation(
+            event,
+            run_async=_wants_async(request, async_mode),
+        )
+
+    @router.get(
+        "/investigations/{incident_id}",
+        response_model=InvestigationJobResponse,
+        dependencies=protected,
+        tags=["investigations"],
+    )
+    async def get_investigation(incident_id: str) -> InvestigationJobResponse:
+        """Poll status and completed report for an asynchronous or recent investigation."""
+        job = container.get_investigation_job(incident_id)
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Investigation '{incident_id}' was not found.",
+            )
+        return job
 
     @router.post(
         "/webhooks/chat/{platform}",
         response_model=None,
         tags=["webhooks"],
     )
-    async def chat_webhook(platform: str, request: Request) -> InvestigationResponse | JSONResponse:
+    async def chat_webhook(
+        platform: str,
+        request: Request,
+        async_mode: Annotated[bool | None, Query(alias="async")] = None,
+    ) -> InvestigationResponse | JSONResponse:
         """Ingest a generic chat webhook (Slack, Teams, Mattermost, or custom URL)."""
         raw = await _read_verified_json(
             request,
@@ -204,14 +267,20 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             service=event.service,
             requested_by=event.requested_by,
         )
-        return await _run_or_503(resolved_event)
+        return await _dispatch_investigation(
+            resolved_event,
+            run_async=_wants_async(request, async_mode),
+        )
 
     @router.post(
         "/webhooks/github",
-        response_model=InvestigationResponse,
+        response_model=None,
         tags=["webhooks"],
     )
-    async def github_webhook(request: Request) -> InvestigationResponse:
+    async def github_webhook(
+        request: Request,
+        async_mode: Annotated[bool | None, Query(alias="async")] = None,
+    ) -> InvestigationResponse | JSONResponse:
         """Ingest optional GitHub issue/workflow webhooks with HMAC-SHA256 verification."""
         payload = await _read_verified_json(
             request,
@@ -224,14 +293,20 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
         )
         delivery_id = request.headers.get("X-GitHub-Delivery")
         event = normalize_github_webhook(payload, delivery_id=delivery_id)
-        return await _run_or_503(event)
+        return await _dispatch_investigation(
+            event,
+            run_async=_wants_async(request, async_mode),
+        )
 
     @router.post(
         "/webhooks/sentry",
-        response_model=InvestigationResponse,
+        response_model=None,
         tags=["webhooks"],
     )
-    async def sentry_webhook(request: Request) -> InvestigationResponse:
+    async def sentry_webhook(
+        request: Request,
+        async_mode: Annotated[bool | None, Query(alias="async")] = None,
+    ) -> InvestigationResponse | JSONResponse:
         """Ingest optional Sentry issue alert webhooks with HMAC-SHA256 verification."""
         payload = await _read_verified_json(
             request,
@@ -242,7 +317,24 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             error_detail="Invalid Sentry webhook signature.",
         )
         event = normalize_sentry_webhook(payload)
-        return await _run_or_503(event)
+        return await _dispatch_investigation(
+            event,
+            run_async=_wants_async(request, async_mode),
+        )
+
+    @router.post(
+        "/actions/expire-stale",
+        response_model=ExpireStaleActionsResponse,
+        dependencies=protected,
+        tags=["approvals"],
+    )
+    async def expire_stale_actions() -> ExpireStaleActionsResponse:
+        """Sweep pending proposed actions past their TTL into `EXPIRED` status."""
+        expired = await container.expire_stale_pending_actions()
+        return ExpireStaleActionsResponse(
+            expired_count=len(expired),
+            expired_action_ids=[a.action_id for a in expired],
+        )
 
     @router.post(
         "/actions/{action_id}/decision",
@@ -266,8 +358,37 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except UnauthorizedApproverError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except ActionExpiredError as exc:
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail=str(exc)) from exc
         except (ProtectedPathError, ActionNotPermittedError) as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except InvalidStateTransitionError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    @router.post(
+        "/actions/{action_id}/reconcile",
+        response_model=ProposedAction,
+        dependencies=protected,
+        tags=["approvals"],
+    )
+    async def reconcile_action(
+        action_id: str,
+        payload: ActionReconcileRequest,
+    ) -> ProposedAction:
+        """Manually reconcile a stale `APPROVED` action (e.g., after a mid-execution crash)."""
+        try:
+            return await container.reconcile_approved_action(
+                action_id,
+                actor=payload.actor,
+                outcome=payload.outcome,
+                result_url=payload.result_url,
+                error_message=payload.error_message,
+                reason=payload.reason,
+            )
+        except ActionNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except UnauthorizedApproverError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except InvalidStateTransitionError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
@@ -279,11 +400,16 @@ def build_api_router(container: AppContainer, settings: Settings) -> APIRouter:
     )
     async def list_actions(
         incident_id: str | None = None,
-        limit: int = Query(default=50, ge=1, le=200),
+        action_status: Annotated[ApprovalStatus | None, Query(alias="status")] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
     ) -> list[ProposedAction]:
         """List recent Human-in-the-Loop proposed actions."""
         await container.ensure_initialized()
-        return await container.store.list_actions(incident_id=incident_id, limit=limit)
+        return await container.store.list_actions(
+            incident_id=incident_id,
+            status=action_status,
+            limit=limit,
+        )
 
     @router.get(
         "/actions/{action_id}",

@@ -7,7 +7,7 @@ This sandbox spins up a self-contained fake production environment (`acme/checko
 | Service | URL / Port | Role in the Demo |
 | --- | --- | --- |
 | `demo-chat-ui` | `http://localhost:8080` | Web chatbot connected via `WebhookAdapter` (HMAC-signed `POST /webhooks/chat/webhook`, `/outbound` callback receiver, `[Approve Create PR]` / `[Dismiss]` buttons, and an authorized vs. unauthorized actor switcher) |
-| `warroom` | `http://localhost:8000` | `incident-warroom` FastAPI app (`/docs`, `/health`), read-only `pydantic-ai` agent, approval gate, and SQLite audit log pinned exclusively to `CHAT_ADAPTER=webhook` |
+| `warroom` | `http://localhost:8000` | `incident-warroom` FastAPI app (`/docs`, `/health`, `/metrics`), read-only `pydantic-ai` agent, approval gate, and SQLite audit log pinned exclusively to `CHAT_ADAPTER=webhook` |
 | `demo-vcs-mcp` | `http://localhost:9101` | Fake GitHub-compatible Streamable HTTP MCP serving `acme/checkout-service` (pre-generated `repo-graph.json` for fast Turn-0 routing, planted `SAVE20` promo bug in `src/checkout/pricing.py`, protected `.github/workflows/ci.yml`, and live PR viewer at `http://localhost:9101/prs`) |
 | `demo-logs-mcp` | `http://localhost:9102` | Fake Server Logs MCP with stack trace `trace-checkout-9f41a` plus an intentional PII/Bearer leak line (`alice.smith@acme.test`, `Bearer sk_live_demo_secret_9876543210`) |
 | `demo-db-mcp` | `http://localhost:9103` | Read-only Database MCP connecting to PostgreSQL as the least-privilege `warroom_readonly` role |
@@ -92,7 +92,8 @@ Open **`http://localhost:8080`** and verify the header pill shows **`Warroom: ok
 
 ## 3. Useful Inspection Endpoints
 
-- **Web Chat UI & Direct Data Explorer:** `http://localhost:8080` (includes built-in **Server Logs**, **PostgreSQL**, and **Repository** tabs that query the sandbox data directly without going through MCP)
+- **Web Chat UI & Direct Data Explorer:** `http://localhost:8080` (includes built-in **Server Logs**, **PostgreSQL**, **Repository**, **Audit**, and **Metrics** tabs)
+- **Live Prometheus Metrics Proxy:** `http://localhost:8080/api/metrics` (proxied from Warroom's authenticated `GET /metrics`)
 - **Outbound `WebhookAdapter` Event Log:** `http://localhost:8080/api/outbound`
 - **Warroom Health:** `http://localhost:8000/health`
 - **Warroom Swagger API Docs:** `http://localhost:8000/docs`

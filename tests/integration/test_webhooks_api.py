@@ -1,8 +1,10 @@
 """End-to-end offline integration tests for FastAPI investigation, webhook, and approval routes."""
 
+import asyncio
 import hashlib
 import hmac
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -304,3 +306,167 @@ async def test_api_bearer_auth_and_live_fail_closed_webhooks(tmp_path: Path) -> 
         ).status_code == 401
         assert (await client.post("/webhooks/github", json={"action": "opened"})).status_code == 401
         assert (await client.post("/webhooks/sentry", json={"event_id": "s1"})).status_code == 401
+
+
+async def test_async_webhook_202_polling_idempotency_and_metrics(tmp_path: Path) -> None:
+    """Async webhooks return `202 Accepted`, poll to `completed`, and export Prometheus metrics."""
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "async_metrics.db",
+        authorized_approvers="api:dev-1",
+        api_auth_token=SecretStr("ops-token"),
+        github_webhook_secret=SecretStr("gh-secret"),
+    )
+    container = build_default_container(settings)
+    app = create_app(settings, container=container)
+    auth_headers = {"Authorization": "Bearer ops-token"}
+
+    gh_payload: dict[str, Any] = {
+        "action": "opened",
+        "repository": {"name": "checkout", "full_name": "acme/checkout"},
+        "issue": {"id": 88, "title": "Async webhook test", "body": "Traceback..."},
+    }
+    gh_body = json.dumps(gh_payload).encode("utf-8")
+    gh_headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Delivery": "deliv-async-88",
+        "X-Hub-Signature-256": _sign(gh_body, "gh-secret", prefix="sha256="),
+        "Prefer": "respond-async",
+    }
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        # Unauthenticated /metrics rejected when API_AUTH_TOKEN is set.
+        assert (await client.get("/metrics")).status_code == 401
+
+        accepted = await client.post("/webhooks/github", content=gh_body, headers=gh_headers)
+        assert accepted.status_code == 202
+        job_body = accepted.json()
+        assert job_body["incident_id"] == "gh-deliv-async-88"
+        assert job_body["status"] in {"queued", "running", "completed"}
+        assert job_body["poll_url"] == "/investigations/gh-deliv-async-88"
+
+        # Duplicate webhook retry reuses the tracked job without spawning a duplicate.
+        dup = await client.post("/webhooks/github", content=gh_body, headers=gh_headers)
+        assert dup.status_code == 202
+        assert dup.json()["incident_id"] == "gh-deliv-async-88"
+
+        # Poll GET /investigations/{id} until completed.
+        final_job: dict[str, Any] = {}
+        for _ in range(50):
+            poll = await client.get(job_body["poll_url"], headers=auth_headers)
+            assert poll.status_code == 200
+            final_job = poll.json()
+            if final_job["status"] == "completed":
+                break
+            await asyncio.sleep(0.02)
+        assert final_job["status"] == "completed"
+        assert final_job["result"]["incident_id"] == "gh-deliv-async-88"
+        assert len(final_job["result"]["pending_action_ids"]) == 1
+
+        # Unknown investigation returns 404.
+        assert (
+            await client.get("/investigations/unknown-id", headers=auth_headers)
+        ).status_code == 404
+
+        # Prometheus metrics endpoint exposes investigation, MCP cutoff, and action metrics.
+        metrics_resp = await client.get("/metrics", headers=auth_headers)
+        assert metrics_resp.status_code == 200
+        assert "text/plain" in metrics_resp.headers["content-type"]
+        text = metrics_resp.text
+        assert 'warroom_investigations_total{outcome="completed",source="github"} 1' in text
+        assert 'warroom_mcp_cutoff_state{server="github"} 0' in text
+        assert 'warroom_actions_total{event="pending"} 1' in text
+        assert "warroom_active_background_jobs 0" in text
+
+
+async def test_action_expiration_410_sweep_status_filter_and_reconcile_endpoints(
+    tmp_path: Path,
+) -> None:
+    """API enforces `410 Gone` on expired actions, supports sweep/status filter, and reconciles."""
+    from incident_warroom.domain.models import ApprovalStatus
+
+    now = [datetime(2026, 12, 29, 14, 0, 0, tzinfo=UTC)]
+    settings = Settings(
+        warroom_mode=RuntimeMode.OFFLINE,
+        database_path=tmp_path / "ops_lifecycle.db",
+        authorized_approvers="api:lead",
+        action_ttl_seconds=60.0,
+    )
+    container = build_default_container(settings)
+    container.approval_gate._clock = lambda: now[0]  # pyright: ignore[reportPrivateUsage]
+    app = create_app(settings, container=container)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        inv1 = await client.post(
+            "/investigations",
+            json={"event_id": "exp-1", "title": "Bug 1", "service": "api"},
+        )
+        action1_id = inv1.json()["pending_action_ids"][0]
+
+        inv2 = await client.post(
+            "/investigations",
+            json={"event_id": "exp-2", "title": "Bug 2", "service": "api"},
+        )
+        action2_id = inv2.json()["pending_action_ids"][0]
+
+        # Advance past 60s TTL -> decision on action1 returns 410 Gone.
+        now[0] += timedelta(seconds=120)
+        gone = await client.post(
+            f"/actions/{action1_id}/decision",
+            json={"actor": "api:lead", "decision": "approve"},
+        )
+        assert gone.status_code == 410
+
+        # Sweep expires remaining stale pending action2.
+        swept = await client.post("/actions/expire-stale")
+        assert swept.status_code == 200
+        assert swept.json() == {"expired_count": 1, "expired_action_ids": [action2_id]}
+
+        expired_list = await client.get("/actions", params={"status": "expired"})
+        assert expired_list.status_code == 200
+        assert {a["action_id"] for a in expired_list.json()} == {action1_id, action2_id}
+
+        # Create a fresh action, simulate mid-execution crash in APPROVED, then reconcile via API.
+        inv3 = await client.post(
+            "/investigations",
+            json={"event_id": "rec-1", "title": "Bug 3", "service": "api"},
+        )
+        action3_id = inv3.json()["pending_action_ids"][0]
+        await container.store.transition_action(
+            action3_id,
+            expected_status=ApprovalStatus.PENDING,
+            new_status=ApprovalStatus.APPROVED,
+            actor="api:lead",
+        )
+
+        # Unauthorized reconcile -> 403.
+        denied = await client.post(
+            f"/actions/{action3_id}/reconcile",
+            json={"actor": "api:intern", "outcome": "failed"},
+        )
+        assert denied.status_code == 403
+
+        # Authorized reconcile -> 200 EXECUTED with result_url.
+        ok = await client.post(
+            f"/actions/{action3_id}/reconcile",
+            json={
+                "actor": "api:lead",
+                "outcome": "executed",
+                "result_url": "https://github.com/acme/api/pull/77",
+                "reason": "PR existed after restart",
+            },
+        )
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "executed"
+        assert ok.json()["result_url"] == "https://github.com/acme/api/pull/77"
+
+        # Reconciling again returns 409 Conflict.
+        replay = await client.post(
+            f"/actions/{action3_id}/reconcile",
+            json={"actor": "api:lead", "outcome": "failed"},
+        )
+        assert replay.status_code == 409

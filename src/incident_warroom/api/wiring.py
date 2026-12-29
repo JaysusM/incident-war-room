@@ -23,6 +23,7 @@ from incident_warroom.mcp.schemas import (
     McpServerName,
     ResilienceConfig,
 )
+from incident_warroom.metrics import MetricsCollector
 from incident_warroom.storage.store import SqliteApprovalStore
 
 
@@ -277,6 +278,7 @@ def build_default_container(settings: Settings) -> AppContainer:
         policy=policy,
         store=store,
         executor=registry.execute_approved_action,
+        action_ttl_seconds=settings.action_ttl_seconds,
     )
     adapter = _build_adapter(settings)
     container = AppContainer(
@@ -287,6 +289,7 @@ def build_default_container(settings: Settings) -> AppContainer:
         orchestrator=orchestrator,
         approval_gate=approval_gate,
         adapter=adapter,
+        metrics=MetricsCollector(),
     )
     container.bind_adapter_handlers()
     return container

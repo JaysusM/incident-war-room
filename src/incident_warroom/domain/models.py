@@ -51,6 +51,7 @@ class ApprovalStatus(StrEnum):
     DISMISSED = "dismissed"
     EXECUTED = "executed"
     FAILED = "failed"
+    EXPIRED = "expired"
 
 
 class McpServerHealth(StrEnum):
@@ -76,11 +77,14 @@ class McpToolDescriptor(BaseModel):
 
 
 VALID_APPROVAL_TRANSITIONS: Final[Mapping[ApprovalStatus, frozenset[ApprovalStatus]]] = {
-    ApprovalStatus.PENDING: frozenset({ApprovalStatus.APPROVED, ApprovalStatus.DISMISSED}),
+    ApprovalStatus.PENDING: frozenset(
+        {ApprovalStatus.APPROVED, ApprovalStatus.DISMISSED, ApprovalStatus.EXPIRED}
+    ),
     ApprovalStatus.APPROVED: frozenset({ApprovalStatus.EXECUTED, ApprovalStatus.FAILED}),
     ApprovalStatus.DISMISSED: frozenset(),
     ApprovalStatus.EXECUTED: frozenset(),
     ApprovalStatus.FAILED: frozenset(),
+    ApprovalStatus.EXPIRED: frozenset(),
 }
 
 
@@ -181,6 +185,7 @@ class ProposedAction(BaseModel):
     status: ApprovalStatus = ApprovalStatus.PENDING
     result_url: str | None = None
     error_message: str | None = None
+    expires_at: UtcDatetime | None = None
 
 
 class InvestigationReport(BaseModel):

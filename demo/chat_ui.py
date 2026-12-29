@@ -19,13 +19,14 @@ from typing import Any, Literal
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from demo.logs_mcp import DEMO_LOGS
 from demo.vcs_mcp import COMMITS, INITIAL_FILES, REPO_NAME, REPO_OWNER
 from incident_warroom.domain.errors import UnsafeQueryError
 from incident_warroom.domain.guards import validate_readonly_sql
+from incident_warroom.metrics import PROMETHEUS_CONTENT_TYPE
 
 WARROOM_URL = os.environ.get("WARROOM_URL", "http://warroom:8000").rstrip("/")
 DEMO_VCS_URL = os.environ.get("DEMO_VCS_URL", "http://demo-vcs-mcp:9101").rstrip("/")
@@ -265,6 +266,20 @@ def create_chat_ui_app(
                 return list(data) if isinstance(data, list) else []
         except Exception:
             return []
+
+    @app.get("/api/metrics", response_class=PlainTextResponse)
+    async def proxy_metrics() -> PlainTextResponse:
+        """Proxy Prometheus exposition metrics from Warroom's `GET /metrics` endpoint."""
+        try:
+            async with _client() as client:
+                resp = await client.get("/metrics", headers=auth_headers, timeout=10.0)
+                resp.raise_for_status()
+                return PlainTextResponse(content=resp.text, media_type=PROMETHEUS_CONTENT_TYPE)
+        except Exception as exc:
+            return PlainTextResponse(
+                content=f"# Unable to scrape Warroom /metrics: {exc}\n",
+                media_type=PROMETHEUS_CONTENT_TYPE,
+            )
 
     @app.get("/api/inspect/logs")
     async def inspect_logs() -> dict[str, Any]:

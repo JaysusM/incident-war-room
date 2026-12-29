@@ -1,5 +1,7 @@
 """Typed domain and security policy exceptions."""
 
+from datetime import datetime
+
 from incident_warroom.domain.models import ApprovalStatus
 
 
@@ -45,6 +47,18 @@ class ActionNotFoundError(DomainPolicyError):
     def __init__(self, action_id: str) -> None:
         self.action_id = action_id
         super().__init__(f"Proposed action '{action_id}' was not found.")
+
+
+class ActionExpiredError(DomainPolicyError):
+    """Raised when a pending `ProposedAction` has passed its expiration TTL."""
+
+    def __init__(self, *, action_id: str, expires_at: datetime | None = None) -> None:
+        self.action_id = action_id
+        self.expires_at = expires_at
+        suffix = f" at {expires_at.isoformat()}" if expires_at is not None else ""
+        super().__init__(
+            f"Proposed action '{action_id}' expired{suffix} and can no longer be used."
+        )
 
 
 class InvalidStateTransitionError(DomainPolicyError):
