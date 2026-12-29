@@ -8,6 +8,16 @@ from incident_warroom.mcp.schemas import AggregatedContext
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _EMBEDDED_HEX_RE = re.compile(r"\b[0-9a-f]{7,40}\b", re.IGNORECASE)
+_PATH_LINE_SUFFIX_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", re.IGNORECASE)
+
+
+def _normalize_source_key(raw_source: str) -> str:
+    cleaned = raw_source.strip().lower()
+    if "__" in cleaned:
+        cleaned = cleaned.split("__", 1)[0]
+    if ":" in cleaned:
+        cleaned = cleaned.split(":", 1)[0]
+    return cleaned.strip()
 
 
 def _collect_strings(value: Any, out: list[str]) -> None:
@@ -44,14 +54,18 @@ class CitationVerifier:
 
         verified_list: list[Citation] = []
         for citation in citations:
-            source_key = citation.source.strip().lower()
+            source_key = _normalize_source_key(citation.source)
             index = source_indexes.get(source_key)
             is_verified = (
                 False
                 if index is None
                 else self._matches_evidence(citation.identifier, index[0], index[1])
             )
-            verified_list.append(citation.model_copy(update={"verified": is_verified}))
+            verified_list.append(
+                citation.model_copy(
+                    update={"source": source_key or citation.source, "verified": is_verified}
+                )
+            )
         return verified_list
 
     @staticmethod
@@ -59,6 +73,18 @@ class CitationVerifier:
         target = identifier.strip().lower()
         if not target:
             return False
+        if CitationVerifier._matches_target(target, values, shas):
+            return True
+
+        # Allow file-path citations with line suffixes (e.g. `src/app.py:12` or `src/app.py#L12`)
+        # when the underlying file path itself appears verbatim in the gathered evidence.
+        stripped_line = _PATH_LINE_SUFFIX_RE.sub("", target)
+        if stripped_line and stripped_line != target:
+            return CitationVerifier._matches_target(stripped_line, values, shas)
+        return False
+
+    @staticmethod
+    def _matches_target(target: str, values: set[str], shas: set[str]) -> bool:
         if target in values:
             return True
 

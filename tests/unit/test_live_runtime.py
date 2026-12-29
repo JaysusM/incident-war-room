@@ -621,7 +621,7 @@ def test_live_mcp_client_extracts_embedded_text_resources() -> None:
             EmbeddedResource(
                 type="resource",
                 resource=TextResourceContents(
-                    uri="repo://JaysusM/astro-portfolio/sha/d6c54cb/contents/src/Footer.astro",  # type: ignore[arg-type]
+                    uri="repo://acme/web-portal/sha/d6c54cb/contents/src/Footer.astro",  # type: ignore[arg-type]
                     mime_type="text/plain; charset=utf-8",
                     text="<footer>hello</footer>",
                 ),
@@ -798,13 +798,13 @@ async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_dra
             if tool_name == "list_branches":
                 return {"items": [{"name": "main"}]}
             if tool_name == "create_pull_request":
-                return {"html_url": "https://github.com/JaysusM/astro-portfolio/pull/1"}
+                return {"html_url": "https://github.com/acme/web-portal/pull/1"}
             return {"ok": True}
 
     gh = _FakeLiveGithubClient()
     registry = McpRegistry({McpServerName.GITHUB: gh})
     args: dict[str, Any] = {
-        "repository": "JaysusM/astro-portfolio",
+        "repository": "acme/web-portal",
         "branch": "bot/fix-inc-99",
         "title": "Fix links.ts",
         "description": "Trim topic and preserve /p/ embed path.",
@@ -829,7 +829,7 @@ async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_dra
     )
 
     result = await registry.execute_approved_action(action)
-    assert result["html_url"] == "https://github.com/JaysusM/astro-portfolio/pull/1"
+    assert result["html_url"] == "https://github.com/acme/web-portal/pull/1"
     assert [name for name, _ in gh.calls] == [
         "list_branches",
         "create_branch",
@@ -837,8 +837,8 @@ async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_dra
         "create_pull_request",
     ]
     assert gh.calls[1][1] == {
-        "owner": "JaysusM",
-        "repo": "astro-portfolio",
+        "owner": "acme",
+        "repo": "web-portal",
         "branch": "bot/fix-inc-99",
         "from_branch": "main",
     }
@@ -865,11 +865,11 @@ async def test_live_github_pr_workflow_creates_branch_pushes_files_and_opens_dra
         action.model_copy(
             update={
                 "status": ApprovalStatus.EXECUTED,
-                "result_url": "https://github.com/JaysusM/astro-portfolio/pull/1",
+                "result_url": "https://github.com/acme/web-portal/pull/1",
             }
         )
     )
-    assert "PR: https://github.com/JaysusM/astro-portfolio/pull/1" in done_text
+    assert "PR: https://github.com/acme/web-portal/pull/1" in done_text
     err_text = format_action_status(
         action.model_copy(
             update={"status": ApprovalStatus.FAILED, "error_message": "Branch push rejected"}
@@ -1050,8 +1050,8 @@ def test_extract_repository_from_text_handles_slugs_urls_and_ignores_paths() -> 
         == "acme/checkout-service"
     )
     assert (
-        extract_repository_from_text("Check https://github.com/JaysusM/astro-portfolio.git")
-        == "JaysusM/astro-portfolio"
+        extract_repository_from_text("Check https://github.com/acme/web-portal.git")
+        == "acme/web-portal"
     )
     assert extract_repository_from_text("repo: org/billing-api") == "org/billing-api"
     assert extract_repository_from_text("Checkout 500 in src/checkout/pricing.py") is None

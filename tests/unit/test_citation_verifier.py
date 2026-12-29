@@ -65,3 +65,32 @@ def test_citation_verifier_marks_all_unverified_when_evidence_empty() -> None:
         context,
     )
     assert verified[0].verified is False
+
+
+def test_citation_verifier_normalizes_tool_qualified_sources_and_line_suffixes() -> None:
+    """Normalizes `server:tool` / `server__tool` sources and `path:line` / `#Lline` suffixes."""
+    context = AggregatedContext(
+        incident_id="inc-norm",
+        evidence={
+            "github": {"files": ["src/checkout/pricing.py"]},
+            "server_logs": {"traces": ["trace-checkout-9f41a"]},
+        },
+    )
+    verifier = CitationVerifier()
+
+    verified = verifier.verify(
+        [
+            Citation(source="github:get_file_contents", identifier="src/checkout/pricing.py:12"),
+            Citation(source="github__get_file_contents", identifier="src/checkout/pricing.py#L12"),
+            Citation(source="server_logs:query_logs", identifier="trace-checkout-9f41a"),
+            Citation(source="github:get_file_contents", identifier="src/missing.py:99"),
+        ],
+        context,
+    )
+
+    assert [(c.source, c.verified) for c in verified] == [
+        ("github", True),
+        ("github", True),
+        ("server_logs", True),
+        ("github", False),
+    ]

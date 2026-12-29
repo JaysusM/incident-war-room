@@ -29,9 +29,25 @@ class DraftCitation(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    source: str = Field(min_length=1)
-    identifier: str = Field(min_length=1)
-    url: str | None = None
+    source: str = Field(
+        min_length=1,
+        description=(
+            "Canonical MCP server name that returned the artifact: "
+            "'github', 'gitlab', 'server_logs', 'sentry', 'linear', or 'database'."
+        ),
+    )
+    identifier: str = Field(
+        min_length=1,
+        description=(
+            "Exact artifact identifier verbatim from MCP tool output (e.g. file path "
+            "'src/checkout/pricing.py', commit SHA '8f3a21c', trace ID 'trace-checkout-9f41a', "
+            "issue ID, or database view name 'v_active_promo_codes')."
+        ),
+    )
+    url: str | None = Field(
+        default=None,
+        description="Optional direct URL if returned by the MCP server.",
+    )
 
 
 class DraftFileChange(BaseModel):
@@ -67,7 +83,14 @@ class AgentInvestigationDraft(BaseModel):
     non_technical_summary: str = Field(min_length=1)
     technical_report: str = Field(min_length=1)
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
-    citations: list[DraftCitation] = Field(default_factory=list[DraftCitation])
+    citations: list[DraftCitation] = Field(
+        default_factory=list[DraftCitation],
+        description=(
+            "Structured evidence receipts for every commit SHA, file path, log trace ID, "
+            "issue ID, or database view referenced in technical_report. Always populate "
+            "this list whenever MCP evidence was inspected."
+        ),
+    )
     proposed_pr: DraftProposedPullRequest | None = None
 
 
